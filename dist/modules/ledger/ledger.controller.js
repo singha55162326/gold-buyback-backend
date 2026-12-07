@@ -35,6 +35,13 @@ let LedgerController = class LedgerController {
     wac() {
         return this.ledger.wac();
     }
+    /**
+     * ສະຫຼຸບຂໍ້ມູນ Dashboard ແບບຄົບວົງຈອນ ຕາມວັນທີ (as_of, ຄ່າເລີ່ມຕົ້ນ = ມື້ນີ້)
+     * ພ້ອມແຍກສິດຕາມ Role (VALUER ຖືກລັອກເປັນມື້ນີ້ເທົ່ານັ້ນ).
+     */
+    dashboard(query, user) {
+        return this.ledger.dashboardSummary(query.as_of ?? query.asOf, user);
+    }
     coh(query) {
         return this.ledger.coh(query.as_of ?? query.asOf);
     }
@@ -69,6 +76,16 @@ __decorate([
     __metadata("design:paramtypes", []),
     __metadata("design:returntype", void 0)
 ], LedgerController.prototype, "wac", null);
+__decorate([
+    openapi.ApiOperation({ summary: "\u0EAA\u0EB0\u0EAB\u0EBC\u0EB8\u0E9A\u0E82\u0ECD\u0EC9\u0EA1\u0EB9\u0E99 Dashboard \u0EC1\u0E9A\u0E9A\u0E84\u0EBB\u0E9A\u0EA7\u0EBB\u0E87\u0E88\u0EAD\u0E99 \u0E95\u0EB2\u0EA1\u0EA7\u0EB1\u0E99\u0E97\u0EB5 (as_of, \u0E84\u0EC8\u0EB2\u0EC0\u0EA5\u0EB5\u0EC8\u0EA1\u0E95\u0EBB\u0EC9\u0E99 = \u0EA1\u0EB7\u0EC9\u0E99\u0EB5\u0EC9)\n\u0E9E\u0EC9\u0EAD\u0EA1\u0EC1\u0E8D\u0E81\u0EAA\u0EB4\u0E94\u0E95\u0EB2\u0EA1 Role (VALUER \u0E96\u0EB7\u0E81\u0EA5\u0EB1\u0EAD\u0E81\u0EC0\u0E9B\u0EB1\u0E99\u0EA1\u0EB7\u0EC9\u0E99\u0EB5\u0EC9\u0EC0\u0E97\u0EBB\u0EC8\u0EB2\u0E99\u0EB1\u0EC9\u0E99)." }),
+    (0, common_1.Get)('dashboard'),
+    openapi.ApiResponse({ status: 200 }),
+    __param(0, (0, common_1.Query)()),
+    __param(1, (0, current_user_decorator_1.CurrentUser)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [coh_query_dto_1.CohQueryDto, Object]),
+    __metadata("design:returntype", void 0)
+], LedgerController.prototype, "dashboard", null);
 __decorate([
     (0, roles_decorator_1.Roles)('ADMIN', 'MANAGER', 'FINANCIAL_CONTROLLER')
     // COH ເປັນຍອດຢູ່ເວລາໜຶ່ງ: filter ເປັນວັນທີດຽວ (as_of) ບໍ່ແມ່ນຊ່ວງວັນທີ.

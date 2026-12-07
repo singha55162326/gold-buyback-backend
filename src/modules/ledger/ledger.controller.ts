@@ -25,6 +25,15 @@ export class LedgerController {
     return this.ledger.wac();
   }
 
+  /**
+   * ສະຫຼຸບຂໍ້ມູນ Dashboard ແບບຄົບວົງຈອນ ຕາມວັນທີ (as_of, ຄ່າເລີ່ມຕົ້ນ = ມື້ນີ້)
+   * ພ້ອມແຍກສິດຕາມ Role (VALUER ຖືກລັອກເປັນມື້ນີ້ເທົ່ານັ້ນ).
+   */
+  @Get('dashboard')
+  dashboard(@Query() query: CohQueryDto, @CurrentUser() user: AuthenticatedUser) {
+    return this.ledger.dashboardSummary(query.as_of ?? query.asOf, user);
+  }
+
   @Roles('ADMIN', 'MANAGER', 'FINANCIAL_CONTROLLER')
   // COH ເປັນຍອດຢູ່ເວລາໜຶ່ງ: filter ເປັນວັນທີດຽວ (as_of) ບໍ່ແມ່ນຊ່ວງວັນທີ.
   @Get('coh')

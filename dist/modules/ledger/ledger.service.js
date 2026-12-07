@@ -637,6 +637,335 @@ let LedgerService = class LedgerService {
             toDate: toDate ?? null,
         };
     }
+    /* ---------------------------------------------------------------- *
+     * Dashboard Executive Summary (as_of, role-scoped)
+     * ---------------------------------------------------------------- */
+    /**
+     * ລວມຂໍ້ມູນ Dashboard ທັງໝົດໃນຄັ້ງດຽວ ຕາມວັນທີ `as_of` (ຄ່າເລີ່ມຕົ້ນ = ມື້ນີ້):
+     * - Counter (Buyback, ປ່ຽນເປັນເງິນ, ສິນເຊື່ອ): ສະເພາະວັນທີທີ່ເລືອກ, ບິນທີ່ອະນຸມັດແລ້ວ
+     * - Gold (Stock NEW/OLD, AP/AR GOLD): ຍອດຄົງເຫຼືອ ຢູ່ວັນທີທີ່ເລືອກ
+     * - Finance (Cash, Bank, Income/Expense, AP/AR Cash, Order, Advance, ຝາກສິນຄ້າ, COH, Wealth)
+     */
+    async dashboardSummary(asOfDate, user) {
+        const cleanDate = typeof asOfDate === 'string' && asOfDate.trim() !== '' ? asOfDate.trim() : undefined;
+        const range = this.range.resolve(cleanDate ? { from_date: cleanDate, to_date: cleanDate } : {}, user);
+        const dateStr = range.fromDate;
+        const todayLocal = business_day_service_1.BusinessDayService.localMidnight();
+        const pad = (n) => String(n).padStart(2, '0');
+        const todayStr = `${todayLocal.getFullYear()}-${pad(todayLocal.getMonth() + 1)}-${pad(todayLocal.getDate())}`;
+        const isToday = dateStr === todayStr;
+        const dayWindow = history_range_service_1.HistoryRangeService.window(range);
+        const asOfUtc = new Date(`${dateStr}T00:00:00.000Z`);
+        const prevDayUtc = new Date(asOfUtc.getTime() - 86_400_000);
+        const role = user?.role;
+        const isFinance = role === 'ADMIN' || role === 'MANAGER' || role === 'FINANCIAL_CONTROLLER';
+        const seesGold = isFinance || role === 'WAREHOUSE';
+        const seesCounter = isFinance || role === 'VALUER' || role === 'PAYMENT';
+        const emptyCurrencies = () => ({
+            LAK: '0',
+            THB: '0',
+            USD: '0',
+        });
+        const [counter, goldAndFinance] = await Promise.all([
+            seesCounter
+                ? this.computeDashboardCounter(dayWindow)
+                : Promise.resolve(null),
+            seesGold || isFinance
+                ? this.computeDashboardGoldAndFinance({
+                    dateStr,
+                    isToday,
+                    asOfUtc,
+                    prevDayUtc,
+                    dayWindow,
+                    until: range.until,
+                    isFinance,
+                    emptyCurrencies,
+                })
+                : Promise.resolve({ gold: null, finance: null }),
+        ]);
+        return {
+            asOf: dateStr,
+            isToday,
+            counter,
+            gold: seesGold ? goldAndFinance.gold : null,
+            finance: isFinance ? goldAndFinance.finance : null,
+        };
+    }
+    async computeDashboardCounter(dayWindow) {
+        const [buybackAgg, exchanges, creditAgg] = await Promise.all([
+            this.prisma.buyback.aggregate({
+                where: {
+                    deletedAt: null,
+                    status: 'COMPLETED',
+                    createdAt: dayWindow,
+                },
+                _sum: { payableAmount: true, weightG: true },
+                _count: { _all: true },
+            }),
+            this.prisma.goldExchange.findMany({
+                where: {
+                    deletedAt: null,
+                    status: 'COMPLETED',
+                    txnType: 'EXCHANGE_TO_CASH',
+                    createdAt: dayWindow,
+                },
+                select: {
+                    totalPayable: true,
+                    oldLines: { select: { weightG: true, quantity: true } },
+                    newLines: { select: { weightG: true, quantity: true } },
+                },
+            }),
+            this.prisma.goldCredit.aggregate({
+                where: {
+                    deletedAt: null,
+                    status: { in: ['APPROVED', 'COMPLETED'] },
+                    createdAt: dayWindow,
+                },
+                _sum: { downPayment: true, weightG: true },
+                _count: { _all: true },
+            }),
+        ]);
+        // 1. Buyback
+        const bbPayable = (0, domain_1.dec)(buybackAgg._sum.payableAmount?.toFixed() ?? 0);
+        const bbWeightG = (0, domain_1.dec)(buybackAgg._sum.weightG?.toFixed() ?? 0);
+        const bbBaht = bbWeightG.div(domain_1.GRAMS_PER_BAHT);
+        const bbPricePerBaht = bbBaht.gt(0) ? bbPayable.div(bbBaht) : (0, domain_1.dec)(0);
+        // 2. ລາຍການປ່ຽນເປັນເງິນ (EXCHANGE_TO_CASH)
+        let exPayable = (0, domain_1.dec)(0);
+        let exOldWeightG = (0, domain_1.dec)(0);
+        let exNewWeightG = (0, domain_1.dec)(0);
+        for (const row of exchanges) {
+            exPayable = exPayable.plus((0, domain_1.dec)(row.totalPayable.toFixed()));
+            for (const l of row.oldLines) {
+                exOldWeightG = exOldWeightG.plus((0, domain_1.dec)(l.weightG.toFixed()).mul(l.quantity));
+            }
+            for (const l of row.newLines) {
+                exNewWeightG = exNewWeightG.plus((0, domain_1.dec)(l.weightG.toFixed()).mul(l.quantity));
+            }
+        }
+        const exNetWeightG = exOldWeightG.minus(exNewWeightG);
+        const exBaht = exNetWeightG.div(domain_1.GRAMS_PER_BAHT);
+        const exPricePerBaht = exBaht.gt(0) ? exPayable.div(exBaht) : (0, domain_1.dec)(0);
+        // 3. ລາຍການສິນເຊື່ອ (APPROVED + COMPLETED)
+        const crDownPayment = (0, domain_1.dec)(creditAgg._sum.downPayment?.toFixed() ?? 0);
+        const crWeightG = (0, domain_1.dec)(creditAgg._sum.weightG?.toFixed() ?? 0);
+        const crBaht = crWeightG.div(domain_1.GRAMS_PER_BAHT);
+        return {
+            buyback: {
+                totalPayableLak: bbPayable.toFixed(),
+                bahtGold: bbBaht.toFixed(),
+                pricePerBahtLak: bbPricePerBaht.toFixed(),
+                billCount: buybackAgg._count._all,
+                totalOldWeightG: bbWeightG.toFixed(),
+            },
+            exchange: {
+                totalPayableLak: exPayable.toFixed(),
+                bahtGold: exBaht.toFixed(),
+                pricePerBahtLak: exPricePerBaht.toFixed(),
+                billCount: exchanges.length,
+                totalOldWeightG: exOldWeightG.toFixed(),
+                totalNewWeightG: exNewWeightG.toFixed(),
+            },
+            credit: {
+                totalDownPaymentLak: crDownPayment.toFixed(),
+                bahtGold: crBaht.toFixed(),
+                billCount: creditAgg._count._all,
+                totalWeightG: crWeightG.toFixed(),
+            },
+        };
+    }
+    async computeDashboardGoldAndFinance(params) {
+        const { dateStr, isToday, asOfUtc, prevDayUtc, dayWindow, until, isFinance, emptyCurrencies } = params;
+        if (!isFinance) {
+            // WAREHOUSE: Stock NEW/OLD + AP/AR GOLD only
+            const [wacPos, goldSummary] = await Promise.all([
+                this.stockLedger.currentWac(this.prisma, asOfUtc),
+                this.goldApArSummary(asOfUtc),
+            ]);
+            const apGoldRow = goldSummary.find((s) => s.side === 'AP');
+            const arGoldRow = goldSummary.find((s) => s.side === 'AR');
+            const newG = wacPos.newPosition.weightG;
+            const oldG = wacPos.oldPosition.weightG;
+            return {
+                gold: {
+                    stockNewG: newG.toFixed(),
+                    stockNewBaht: newG.div(domain_1.GRAMS_PER_BAHT).toFixed(),
+                    stockOldG: oldG.toFixed(),
+                    stockOldBaht: oldG.div(domain_1.GRAMS_PER_BAHT).toFixed(),
+                    apGold: {
+                        netG: apGoldRow?.totalG ?? '0',
+                        baht: apGoldRow?.totalBaht ?? '0',
+                    },
+                    arGold: {
+                        netG: arGoldRow?.totalG ?? '0',
+                        baht: arGoldRow?.totalBaht ?? '0',
+                    },
+                },
+                finance: null,
+            };
+        }
+        const orderWhere = isToday
+            ? { deletedAt: null, status: { notIn: ['COMPLETED', 'CANCELLED'] } }
+            : {
+                deletedAt: null,
+                createdAt: { lt: until },
+                status: { not: 'CANCELLED' },
+                OR: [{ completedAt: null }, { completedAt: { gte: until } }],
+            };
+        const consignmentWhere = isToday
+            ? { deletedAt: null, status: 'HELD' }
+            : {
+                deletedAt: null,
+                createdAt: { lt: until },
+                OR: [{ returnedAt: null }, { returnedAt: { gte: until } }],
+            };
+        const [coh, ieGrouped, orderAgg, consignmentAgg, goldSummary, dayRow, prevWacPos] = await Promise.all([
+            this.coh(isToday ? undefined : dateStr),
+            this.prisma.incomeExpenseTransaction.groupBy({
+                by: ['kind', 'currency'],
+                where: { deletedAt: null, createdAt: dayWindow },
+                _sum: { amount: true },
+                _count: { _all: true },
+            }),
+            this.prisma.order.aggregate({
+                where: orderWhere,
+                _sum: { weightG: true },
+                _count: { _all: true },
+            }),
+            this.prisma.consignment.aggregate({
+                where: consignmentWhere,
+                _sum: { totalWeightG: true },
+                _count: { _all: true },
+            }),
+            this.goldApArSummary(asOfUtc),
+            this.prisma.businessDay.findUnique({
+                where: { date: asOfUtc },
+                select: { id: true },
+            }),
+            this.stockLedger.currentWac(this.prisma, prevDayUtc),
+        ]);
+        // Wealth (matching /ledger/wealth daily table: Stock OLD + Stock NEW opening vs current)
+        const [oldDayRows, newDayRows] = dayRow
+            ? await Promise.all([
+                this.prisma.stockOldTypeBalance.findMany({
+                    where: {
+                        businessDayId: dayRow.id,
+                        goldType: { isStockType: true, deletedAt: null },
+                    },
+                    select: { openingWeightG: true, closingWeightG: true },
+                }),
+                this.prisma.stockNewSkuBalance.findMany({
+                    where: { businessDayId: dayRow.id },
+                    select: {
+                        openingQty: true,
+                        totalWeightG: true,
+                        goldSku: { select: { weightG: true } },
+                    },
+                }),
+            ])
+            : [[], []];
+        const oldOpeningG = oldDayRows.length > 0
+            ? oldDayRows.reduce((s, r) => s.plus((0, domain_1.dec)(r.openingWeightG.toFixed())), (0, domain_1.dec)(0))
+            : prevWacPos.oldPosition.weightG;
+        const oldCurrentG = oldDayRows.length > 0
+            ? oldDayRows.reduce((s, r) => s.plus((0, domain_1.dec)(r.closingWeightG.toFixed())), (0, domain_1.dec)(0))
+            : (0, domain_1.dec)(coh.gold.oldG);
+        const newOpeningG = newDayRows.length > 0
+            ? newDayRows.reduce((s, r) => s.plus((0, domain_1.dec)(r.goldSku.weightG.toFixed()).mul(r.openingQty)), (0, domain_1.dec)(0))
+            : prevWacPos.newPosition.weightG;
+        const newCurrentG = newDayRows.length > 0
+            ? newDayRows.reduce((s, r) => s.plus((0, domain_1.dec)(r.totalWeightG.toFixed())), (0, domain_1.dec)(0))
+            : (0, domain_1.dec)(coh.gold.newG);
+        const wealthBroughtForwardG = oldOpeningG.plus(newOpeningG);
+        const wealthCurrentG = oldCurrentG.plus(newCurrentG);
+        const wealthDifferenceG = wealthBroughtForwardG.minus(wealthCurrentG);
+        // Map COH per-currency buckets
+        const totalCash = emptyCurrencies();
+        const totalBank = emptyCurrencies();
+        const totalCashAndBank = emptyCurrencies();
+        const apCash = emptyCurrencies();
+        const arCash = emptyCurrencies();
+        const advance = emptyCurrencies();
+        const cohCash = emptyCurrencies();
+        for (const row of coh.cash) {
+            const cashDec = (0, domain_1.dec)(row.cash);
+            const bankDec = (0, domain_1.dec)(row.bankTotal);
+            totalCash[row.currency] = cashDec.toFixed();
+            totalBank[row.currency] = bankDec.toFixed();
+            totalCashAndBank[row.currency] = cashDec.plus(bankDec).toFixed();
+            apCash[row.currency] = row.ap;
+            arCash[row.currency] = row.ar;
+            advance[row.currency] = row.advance;
+            cohCash[row.currency] = row.coh;
+        }
+        // Income / Expense
+        const income = emptyCurrencies();
+        const expense = emptyCurrencies();
+        let incomeCount = 0;
+        let expenseCount = 0;
+        for (const row of ieGrouped) {
+            const amt = (0, domain_1.dec)(row._sum.amount?.toFixed() ?? 0).toFixed();
+            if (row.kind === 'INCOME') {
+                income[row.currency] = amt;
+                incomeCount += row._count._all;
+            }
+            else {
+                expense[row.currency] = amt;
+                expenseCount += row._count._all;
+            }
+        }
+        const apGoldRow = goldSummary.find((s) => s.side === 'AP');
+        const arGoldRow = goldSummary.find((s) => s.side === 'AR');
+        const newG = (0, domain_1.dec)(coh.gold.newG);
+        const oldG = (0, domain_1.dec)(coh.gold.oldG);
+        return {
+            gold: {
+                stockNewG: newG.toFixed(),
+                stockNewBaht: newG.div(domain_1.GRAMS_PER_BAHT).toFixed(),
+                stockOldG: oldG.toFixed(),
+                stockOldBaht: oldG.div(domain_1.GRAMS_PER_BAHT).toFixed(),
+                apGold: {
+                    netG: apGoldRow?.totalG ?? '0',
+                    baht: apGoldRow?.totalBaht ?? '0',
+                },
+                arGold: {
+                    netG: arGoldRow?.totalG ?? '0',
+                    baht: arGoldRow?.totalBaht ?? '0',
+                },
+            },
+            finance: {
+                totalCash,
+                totalBank,
+                bankCount: coh.bankAccounts.length,
+                totalCashAndBank,
+                income,
+                expense,
+                incomeCount,
+                expenseCount,
+                apCash,
+                arCash,
+                orders: {
+                    totalWeightG: (0, domain_1.dec)(orderAgg._sum.weightG?.toFixed() ?? 0).toFixed(),
+                    billCount: orderAgg._count._all,
+                },
+                advance,
+                consignments: {
+                    totalWeightG: (0, domain_1.dec)(consignmentAgg._sum.totalWeightG?.toFixed() ?? 0).toFixed(),
+                    billCount: consignmentAgg._count._all,
+                },
+                cohCash,
+                cohGold: {
+                    weightG: coh.gold.cohG,
+                    baht: coh.gold.cohBaht,
+                },
+                wealth: {
+                    broughtForwardG: wealthBroughtForwardG.toFixed(),
+                    currentG: wealthCurrentG.toFixed(),
+                    differenceG: wealthDifferenceG.toFixed(),
+                },
+            },
+        };
+    }
 };
 exports.LedgerService = LedgerService;
 exports.LedgerService = LedgerService = __decorate([
