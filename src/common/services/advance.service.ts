@@ -5,6 +5,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { BusinessDayService } from './business-day.service';
 import { AuditService } from './audit.service';
 import { HistoryRangeService } from './history-range.service';
+import { normalizeStaffNameKey, resolveStaffPositions } from './staff-position';
 import type { TimeSearchHistoryRangeDto } from '../dto/history-range.dto';
 import type { AuthenticatedUser } from '../decorators/current-user.decorator';
 
@@ -253,7 +254,10 @@ export class AdvanceService {
     ]);
 
     // ຜູ້ບັນທຶກ — ລູກຄ້າຂໍໃຫ້ເຫັນທຸກ Module ທີ່ມີການລົງລາຍການ.
-    const withActors = await this.audit.withCreatorNames(rows);
+    const [withActors, staffPositions] = await Promise.all([
+      this.audit.withCreatorNames(rows),
+      resolveStaffPositions(this.prisma, rows.map((r) => r.order?.staffName)),
+    ]);
 
     return this.range.page(
       withActors.map((row) => {
@@ -313,6 +317,10 @@ export class AdvanceService {
 
         return {
           ...row,
+          order: {
+            ...row.order,
+            staffPosition: staffPositions.get(normalizeStaffNameKey(row.order?.staffName)) ?? null,
+          },
           outstandingAmount: (cur === row.currency ? balanceInCur : outstanding).toFixed(),
           netAmount: received.minus(settled).toFixed(),
           orderSummary: {

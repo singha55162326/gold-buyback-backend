@@ -22,6 +22,7 @@ const swagger_1 = require("@nestjs/swagger");
 const history_range_dto_1 = require("../../common/dto/history-range.dto");
 const gold_apar_dto_1 = require("./dto/gold-apar.dto");
 const coh_query_dto_1 = require("./dto/coh-query.dto");
+const wealth_history_dto_1 = require("./dto/wealth-history.dto");
 /**
  * Read-only accounting views (TOR §3.7, §8, §9). Every figure is derived from
  * the ledgers on request, so these endpoints have no write path at all.
@@ -37,8 +38,8 @@ let LedgerController = class LedgerController {
     coh(query) {
         return this.ledger.coh(query.as_of ?? query.asOf);
     }
-    wealthHistory() {
-        return this.ledger.wealthHistory();
+    wealthHistory(query) {
+        return this.ledger.wealthHistory(query);
     }
     wealth(query) {
         return this.ledger.wealth(query.as_of ?? query.asOf);
@@ -81,12 +82,13 @@ __decorate([
 ], LedgerController.prototype, "coh", null);
 __decorate([
     (0, roles_decorator_1.Roles)('ADMIN', 'MANAGER')
-    /** 30 ມື້ລ່າສຸດ — ຕາຕະລາງປະຫວັດຍອດຄຳລາຍວັນ. */
+    /** ຕາຕະລາງປະຫວັດຍອດຄຳລາຍວັນ (ແບ່ງໜ້າ 30 ມື້/ໜ້າ, ກອງຕາມຊ່ວງວັນທີໄດ້). */
     ,
     (0, common_1.Get)('wealth/history'),
     openapi.ApiResponse({ status: 200 }),
+    __param(0, (0, common_1.Query)()),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", []),
+    __metadata("design:paramtypes", [wealth_history_dto_1.WealthHistoryQueryDto]),
     __metadata("design:returntype", void 0)
 ], LedgerController.prototype, "wealthHistory", null);
 __decorate([

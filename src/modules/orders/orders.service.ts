@@ -6,6 +6,7 @@ import { AuditService } from '../../common/services/audit.service';
 import { HistoryRangeService } from '../../common/services/history-range.service';
 import { BusinessDayService } from '../../common/services/business-day.service';
 import { AdvanceService } from '../../common/services/advance.service';
+import { normalizeStaffNameKey, resolveStaffPositions } from '../../common/services/staff-position';
 import { CashService } from '../cash/cash.service';
 import { PricingContextService } from '../pricing/pricing-context.service';
 import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
@@ -625,7 +626,18 @@ export class OrdersService {
       this.prisma.order.count({ where }),
     ]);
     // ຜູ້ບັນທຶກ — ລູກຄ້າຂໍໃຫ້ເຫັນທຸກ Module ທີ່ມີການລົງລາຍການ.
-    return this.range.page(await this.audit.withCreatorNames(rows), total, range);
+    const [withCreators, staffPositions] = await Promise.all([
+      this.audit.withCreatorNames(rows),
+      resolveStaffPositions(this.prisma, rows.map((r) => r.staffName)),
+    ]);
+    return this.range.page(
+      withCreators.map((row) => ({
+        ...row,
+        staffPosition: staffPositions.get(normalizeStaffNameKey(row.staffName)) ?? null,
+      })),
+      total,
+      range,
+    );
   }
 
   /**

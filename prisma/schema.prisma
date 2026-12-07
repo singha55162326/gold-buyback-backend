@@ -251,6 +251,8 @@ model User {
   id           String    @id @default(cuid())
   username     String    @unique
   passwordHash String
+  /// AES-256-GCM encrypted copy for owner/admin password visibility.
+  passwordEnc  String?
   fullName     String
   role         UserRole
   phone        String?
@@ -562,16 +564,18 @@ model GoldItem {
 /// `bahtWeight` and `fullSkuName` are derived on write by the API from
 /// weightG / 15 — never supplied by the client.
 model GoldSku {
-  id          String   @id @default(cuid())
+  id          String           @id @default(cuid())
   /// ລະຫັດ SKU ອັດຕະໂນມັດ (SKU-001). ແຖວເກົ່າກ່ອນມີຖັນນີ້ ອາດເປັນ null.
-  code        String?  @unique
+  code        String?          @unique
   goldItemId  String
+  /// ໝວດຄຳຂອງ SKU — ຮູບປະພັນ (JEWELRY) ຫຼື ຄຳແທ່ງ (BAR).
+  category    GoldCategoryCode @default(JEWELRY)
   nameLo      String
-  weightG     Decimal  @db.Decimal(18, 4)
-  bahtWeight  Decimal  @db.Decimal(18, 4)
+  weightG     Decimal          @db.Decimal(18, 4)
+  bahtWeight  Decimal          @db.Decimal(18, 4)
   /// e.g. "ສາຍແຂນ 1 ບາດ"
   fullSkuName String
-  isActive    Boolean  @default(true)
+  isActive    Boolean          @default(true)
   createdById String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
@@ -1080,12 +1084,14 @@ model ExchangeOldLine {
 
 /// ລາຍການຄຳໃໝ່ the customer takes away.
 model ExchangeNewLine {
-  id            String  @id @default(cuid())
-  exchangeId    String
-  goldSkuId     String
-  cabinetId     String?
-  weightG       Decimal @db.Decimal(18, 4)
-  quantity      Int
+  id              String   @id @default(cuid())
+  exchangeId      String
+  goldSkuId       String
+  cabinetId       String?
+  weightG         Decimal  @db.Decimal(18, 4)
+  /// ເກນນ້ຳໜັກ standard (ອັດຕະໂນມັດ) — ຖ້າ null ໃນຂໍ້ມູນເກົ່າ ໃຫ້ໃຊ້ weightG.
+  standardWeightG Decimal? @db.Decimal(18, 4)
+  quantity        Int
   /// ຄ່າຫຍຸບ — zero when txnType is FREE_EXCHANGE.
   humpFee       Decimal @default(0) @db.Decimal(18, 4)
   /// ຄ່າປ່ຽນຄຳແທ່ງ

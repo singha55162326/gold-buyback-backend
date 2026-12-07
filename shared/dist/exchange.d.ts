@@ -23,9 +23,13 @@ export interface ExchangeOldLine {
     /** ລາຄາຊື້ຄືນໜ້າຮ້ານ for this line. */
     shopBuybackPrice?: Numeric;
 }
+/** ໝວດຄຳຂອງ SKU — ຮູບປະພັນ ຫຼື ຄຳແທ່ງ. */
+export type SkuGoldCategory = 'JEWELRY' | 'BAR';
 /** ລາຍການຄຳໃໝ່ the customer takes away. */
 export interface ExchangeNewLine {
     weightG: Numeric;
+    /** ເກນນ້ຳໜັກ standard ຂອງຄຳໃໝ່ — ຖ້າບໍ່ລະບຸ ຈະໃຊ້ weightG. */
+    standardWeightG?: Numeric;
     quantity: Numeric;
     /** ຄ່າຫຍຸບ — from the ຄ່າປ່ຽນ table, zero on a free exchange. */
     humpFee?: Numeric;
@@ -54,6 +58,9 @@ export interface ExchangeTotals {
     standardOldWeightG: Decimal;
     /** Sum of the actual weight the customer handed over. */
     actualOldWeightG: Decimal;
+    /** Sum of truncated 2-decimal new weights (ຫຼື weightG ເມື່ອບໍ່ມີ standardWeightG). */
+    actualNewWeightG?: Decimal;
+    /** Sum of standard new weights used for zero-balance validation. */
     totalNewWeightG: Decimal;
     totalRemainingWeightG: Decimal;
     /** ຄ່າອ່ອນ across all old lines. */
@@ -131,6 +138,23 @@ export interface OldStandardDerivation {
  */
 export declare function deriveOldStandardWeight(kind: Exclude<ExchangeGoldKind, 'BOILED'>, weightG: Numeric): OldStandardDerivation;
 /**
+ * ຕັດເສດນ້ຳໜັກໃຫ້ເຫຼືອ 2 ຕຳແໜ່ງ (ເຊັ່ນ 1.875 → 1.87, 1.125 → 1.12, 0.375 → 0.37)
+ * ຕາມຕົວເລກທີ່ສະແດງໃນຊ່ອງ "ນ້ຳໜັກ (g)" ຂອງຄຳໃໝ່.
+ */
+export declare function truncateWeight2(weightG: Numeric): Decimal;
+export interface NewStandardDerivation {
+    valid: boolean;
+    /** ເກນນ້ຳໜັກ standard ສຳລັບການສົມດຸນ ແລະ ຄິດຄ່າປ່ຽນ. */
+    standardWeightG: Decimal;
+    errorLo?: string;
+}
+/**
+ * ຄິດໄລ່ ແລະ ກວດສອບເກນ standard ຂອງລາຍການຄຳໃໝ່ (ຮູບປະພັນ ຫຼື ຄຳແທ່ງ) ຈາກນ້ຳໜັກ SKU.
+ * - JEWELRY: ຕ້ອງຕົງເກນ (15, 7.5, 3.75, 1.875/1.87, 1.125/1.12, 0.75, 0.375/0.37) ຫຼື ຫານ 15 ລົງໂຕ
+ * - BAR: ຕ້ອງເປັນ 1g, 3.75g, 7.5g, 15g ຫຼື ຫານ 15 ລົງໂຕ
+ */
+export declare function deriveNewStandardWeight(category: SkuGoldCategory, weightG: Numeric): NewStandardDerivation;
+/**
  * ລາຄາຊື້ຄືນໜ້າຮ້ານ for `ຄຳເກົ່າຄົງເຫຼືອ` (`ປ່ຽນເປັນເງິນ!D32:D41`).
  *
  * Unlike counter buyback (§5.1), `ຄຳເກົ່າຄົງເຫຼືອ` in §5.2 NEVER rounds up a
@@ -183,7 +207,7 @@ export declare function calculateExchange(input: ExchangeInput): ExchangeTotals;
 /**
  * ⚠ CRITICAL Validation Rule (TOR §5.2).
  *
- *   (ເກນນ້ຳໜັກຄຳເກົ່າ standard) − (ລວມນ້ຳໜັກຄຳໃໝ່ + ລວມນ້ຳໜັກເກົ່າຄົງເຫຼືອ) === 0
+ *   (ເກນນ້ຳໜັກຄຳເກົ່າ standard) − (ລວມນ້ຳໜັກຄຳໃໝ່ standard + ລວມນ້ຳໜັກເກົ່າຄົງເຫຼືອ) === 0
  *
  * This is the single rule that keeps gold from leaking out of the shop during
  * an exchange: every gram brought in must leave as either new gold or

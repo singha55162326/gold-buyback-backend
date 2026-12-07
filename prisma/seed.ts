@@ -20,7 +20,8 @@ import { PrismaClient, Prisma, PartnerType } from '@prisma/client';
 dotenv.config({
   path: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../.env'),
 });
-import { hash as argonHash } from '@node-rs/argon2';
+import { hash as argonHash, verify as argonVerify } from '@node-rs/argon2';
+import { encryptPassword } from '../src/common/password-vault';
 import {
   buildPriceBoard,
   TIER_META,
@@ -52,10 +53,23 @@ async function seedUsers() {
   ];
 
   for (const u of users) {
+    const existing = await prisma.user.findUnique({
+      where: { username: u.username },
+      select: { passwordHash: true, passwordEnc: true },
+    });
+    const shouldBackfillEnc =
+      existing &&
+      !existing.passwordEnc &&
+      (await argonVerify(existing.passwordHash, password).catch(() => false));
+
     await prisma.user.upsert({
       where: { username: u.username },
-      update: { fullName: u.fullName, role: u.role },
-      create: { ...u, passwordHash },
+      update: {
+        fullName: u.fullName,
+        role: u.role,
+        ...(shouldBackfillEnc ? { passwordEnc: encryptPassword(password) } : {}),
+      },
+      create: { ...u, passwordHash, passwordEnc: encryptPassword(password) },
     });
   }
 

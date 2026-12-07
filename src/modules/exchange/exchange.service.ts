@@ -8,6 +8,7 @@ import { Prisma, type ApprovalStatus } from '@prisma/client';
 import {
   calculateExchange,
   dec,
+  deriveNewStandardWeight,
   deriveOldStandardWeight,
   exchangeRemainingBuybackPrice,
   normalizeExchangeWeightKey,
@@ -15,6 +16,7 @@ import {
   resolveConversionFeeForWeight,
   roundDownCashLak,
   shopBuybackPriceKpv,
+  truncateWeight2,
   validateExchangeBalance,
   type BuybackGoldKind,
   type Decimal,
@@ -91,12 +93,12 @@ export class ExchangeService {
     oldLines: {
       include: {
         goldType: { select: { id: true, code: true, nameLo: true } },
-        goldItem: { select: { id: true, nameLo: true } },
+        goldItem: { select: { id: true, code: true, nameLo: true } },
       },
     },
     newLines: {
       include: {
-        goldSku: { select: { id: true, fullSkuName: true, weightG: true } },
+        goldSku: { select: { id: true, fullSkuName: true, weightG: true, category: true } },
         cabinet: { select: { id: true, nameLo: true } },
       },
     },
@@ -128,6 +130,14 @@ export class ExchangeService {
       where: { id: { in: goldTypeIds }, deletedAt: null },
     });
     const typeById = new Map(goldTypes.map((t) => [t.id, t]));
+
+    const oldItemIds = [
+      ...new Set(dto.oldLines.map((l) => l.goldItemId).filter((id): id is string => Boolean(id))),
+    ];
+    const oldGoldItems = oldItemIds.length
+      ? await this.prisma.goldItem.findMany({ where: { id: { in: oldItemIds }, deletedAt: null } })
+      : [];
+    const oldItemById = new Map(oldGoldItems.map((i) => [i.id, i]));
 
     const resolveKind = (goldTypeId: string): Exclude<BuybackGoldKind, 'BOILED'> => {
       const goldType = typeById.get(goldTypeId);
@@ -185,6 +195,17 @@ export class ExchangeService {
         throw new BadRequestException(`ນ້ຳໜັກຄຳເກົ່າຕ້ອງໃຫຍ່ກວ່າ 0 (ແຖວທີ ${idx + 1})`);
       }
       const kind = resolveKind(line.goldTypeId);
+      if ((kind === 'GOOD' || kind === 'HUMP') && line.goldItemId) {
+        const item = oldItemById.get(line.goldItemId);
+        if (!item) {
+          throw new NotFoundException(`ບໍ່ພົບລາຍການຄຳ (ແຖວທີ ${idx + 1})`);
+        }
+        if (item.code === 'GOLD_BAR') {
+          throw new BadRequestException(
+            `ຄຳດີ ຫຼື ຄຳຫຍຸບ ບໍ່ສາມາດເລືອກລາຍການ "ຄຳແທ່ງ" ໄດ້ (ແຖວທີ ${idx + 1})`,
+          );
+        }
+      }
       const derived = deriveOldStandardWeight(kind, line.weightG);
       if (!derived.valid) {
         throw new BadRequestException(`${derived.errorLo} (ແຖວທີ ${idx + 1})`);
@@ -212,11 +233,25 @@ export class ExchangeService {
       const sku = skuById.get(line.goldSkuId);
       if (!sku) throw new NotFoundException('ບໍ່ພົບ SKU ຂອງຄຳໃໝ່');
 
-      const isNewBar = sku.goldItem?.code === 'GOLD_BAR';
+      const skuCategory: 'JEWELRY' | 'BAR' =
+        sku.category ?? (sku.goldItem?.code === 'GOLD_BAR' ? 'BAR' : 'JEWELRY');
+      const isNewBar = skuCategory === 'BAR';
+      if (hasOldJewelry && !hasOldBar && isNewBar) {
+        throw new BadRequestException(
+          `ຄຳເກົ່າເປັນຄຳດີ ຫຼື ຄຳຫຍຸບ ບໍ່ສາມາດເລືອກ SKU ຄຳແທ່ງ "${sku.fullSkuName}" ໄດ້ (ແຖວທີ ${idx + 1})`,
+        );
+      }
+
+      const displayWeight = truncateWeight2(sku.weightG.toFixed());
+      const newDerived = deriveNewStandardWeight(skuCategory, sku.weightG.toFixed());
+      if (!newDerived.valid) {
+        throw new BadRequestException(`${newDerived.errorLo} (ແຖວທີ ${idx + 1})`);
+      }
+
       const useBarFee = (hasOldBar && !hasOldJewelry) || (hasOldBar && isNewBar);
 
       if (useBarFee) {
-        const { valid, fee } = resolveConversionFeeForWeight(line.weightG, (k) => {
+        const { valid, fee } = resolveConversionFeeForWeight(newDerived.standardWeightG, (k) => {
           const entry = barFeeByWeight.get(k);
           return entry ? (isNewBar ? entry.toBar : entry.toJewelry) : undefined;
         });
@@ -226,7 +261,8 @@ export class ExchangeService {
           );
         }
         return {
-          weightG: line.weightG,
+          weightG: displayWeight.toFixed(),
+          standardWeightG: newDerived.standardWeightG.toFixed(),
           quantity: line.quantity,
           humpFee: dec(0),
           barConvertFee: fee,
@@ -234,7 +270,7 @@ export class ExchangeService {
         };
       }
 
-      const { valid, fee } = resolveConversionFeeForWeight(line.weightG, (k) => {
+      const { valid, fee } = resolveConversionFeeForWeight(newDerived.standardWeightG, (k) => {
         const entry = feeByWeight.get(k);
         return entry ? (dto.shapeCondition === 'GOOD' ? entry.good : entry.damaged) : undefined;
       });
@@ -244,7 +280,8 @@ export class ExchangeService {
         );
       }
       return {
-        weightG: line.weightG,
+        weightG: displayWeight.toFixed(),
+        standardWeightG: newDerived.standardWeightG.toFixed(),
         quantity: line.quantity,
         humpFee: fee,
         barConvertFee: dec(0),
@@ -302,6 +339,7 @@ export class ExchangeService {
     return {
       standardOldWeightG: totals.standardOldWeightG.toFixed(),
       actualOldWeightG: totals.actualOldWeightG.toFixed(),
+      actualNewWeightG: (totals.actualNewWeightG ?? totals.totalNewWeightG).toFixed(),
       totalNewWeightG: totals.totalNewWeightG.toFixed(),
       totalRemainingWeightG: totals.totalRemainingWeightG.toFixed(),
       softGoldFee: totals.softGoldFee.toFixed(),
@@ -315,6 +353,8 @@ export class ExchangeService {
       difference: validation.difference.toFixed(),
       messageLo: validation.messageLo,
       newLines: input.newLines.map((l) => ({
+        weightG: dec(l.weightG).toFixed(),
+        standardWeightG: dec(l.standardWeightG ?? l.weightG).toFixed(),
         humpFee: isFree ? '0' : dec(l.humpFee).mul(l.quantity).toFixed(),
         barConvertFee: isFree ? '0' : dec(l.barConvertFee).mul(l.quantity).toFixed(),
         patternFee: isFree ? '0' : dec(l.patternFee).mul(l.quantity).toFixed(),
@@ -381,7 +421,8 @@ export class ExchangeService {
             create: dto.newLines.map((line, index) => ({
               goldSkuId: line.goldSkuId,
               cabinetId: line.cabinetId ?? null,
-              weightG: D(dec(line.weightG)),
+              weightG: D(dec(input.newLines[index]!.weightG)),
+              standardWeightG: D(dec(input.newLines[index]!.standardWeightG!)),
               quantity: line.quantity,
               humpFee: D(
                 dto.txnType === 'FREE_EXCHANGE' ? dec(0) : dec(input.newLines[index]!.humpFee),
@@ -551,7 +592,8 @@ export class ExchangeService {
           exchangeId: id,
           goldSkuId: line.goldSkuId,
           cabinetId: line.cabinetId ?? null,
-          weightG: D(dec(line.weightG)),
+          weightG: D(dec(input.newLines[index]!.weightG)),
+          standardWeightG: D(dec(input.newLines[index]!.standardWeightG!)),
           quantity: line.quantity,
           humpFee: D(
             nextDto.txnType === 'FREE_EXCHANGE' ? dec(0) : dec(input.newLines[index]!.humpFee),
@@ -1037,7 +1079,6 @@ export class ExchangeService {
 
     let lakLegsTotal = dec(0);
     let foreignLakTotal = dec(0);
-    let hasCashLakLeg = false;
 
     const resolved = lines.map((line) => {
       if (line.method === 'BANK' && !line.bankAccountId) {
@@ -1048,13 +1089,15 @@ export class ExchangeService {
       if (!rawAmount.isFinite() || rawAmount.lte(0)) {
         throw new BadRequestException('ຈຳນວນເງິນຕ້ອງໃຫຍ່ກວ່າ 0');
       }
+      if (line.method === 'CASH' && !rawAmount.isInteger()) {
+        throw new BadRequestException('ຈຳນວນເງິນສົດຕ້ອງເປັນຈຳນວນເຕັມ (ບໍ່ມີທົດສະນິຍົມ)');
+      }
 
       const isCashLak = line.method === 'CASH' && line.currency === 'LAK';
       const amount = isCashLak ? roundDownCashLak(rawAmount) : rawAmount;
       if (amount.lte(0)) {
         throw new BadRequestException('ຈຳນວນເງິນສົດ LAK ຕ້ອງຢ່າງໜ້ອຍ 500 LAK');
       }
-      if (isCashLak) hasCashLakLeg = true;
 
       const rate = PricingContextService.rateFor(rates, line.currency, rateDirection);
       const amountLak = amount.mul(rate);
@@ -1080,7 +1123,7 @@ export class ExchangeService {
     }
 
     const totalLak = lakLegsTotal.plus(foreignLakTotal);
-    const settlement = resolveCashLakSettlement(owedLak, totalLak, hasCashLakLeg);
+    const settlement = resolveCashLakSettlement(owedLak, totalLak, resolved.length > 0);
     const changeLak = settlement.changeLak;
 
     if (changeLak.gt(0) && resolved.length > 0) {

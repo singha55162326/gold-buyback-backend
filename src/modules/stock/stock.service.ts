@@ -982,17 +982,59 @@ export class StockService {
     return handover;
   }
 
-  /** ຍອດເງິນທີ່ຈ່າຍຈິງໃຫ້ລູກຄ້າ (ກີບ) ຂອງບິນ Buyback. */
-  private actualBuybackPaid(buyback: {
-    paidAmount: Prisma.Decimal;
-    payments: Array<{ amountLak: Prisma.Decimal; changeLak: Prisma.Decimal }>;
+  /**
+   * ຕົ້ນທຶນຄຳເກົ່າຈາກ Buyback (LAK): ອີງຈາກ "ລວມເງິນທີ່ຕ້ອງຈ່າຍ (LAK)" (`payableAmount`)
+   * ເພາະເປັນຍອດເງິນທີ່ຮ້ານຕ້ອງຈ່າຍໃຫ້ລູກຄ້າຈິງ (ຫຼີກເວັ້ນຄວາມຄາດເຄື່ອນຈາກອັດຕາແລກປ່ຽນຕ່າງປະເທດ,
+   * ການປັດເສດ 500 ກີບ ຫຼື ການຊຳລະເປັນງວດ).
+   */
+  private buybackPayableCost(buyback: { payableAmount: Prisma.Decimal }): Decimal {
+    const payable = toDec(buyback.payableAmount);
+    return payable.gt(0) ? payable : dec(0);
+  }
+
+  private buybackLineCostShare(input: {
+    billPayable: Decimal;
+    totalLinePayable: Decimal;
+    totalWeight: Decimal;
+    linePayable: Decimal;
+    lineWeight: Decimal;
   }): Decimal {
-    const netPayments = buyback.payments.reduce(
-      (sum, p) => sum.plus(toDec(p.amountLak).minus(toDec(p.changeLak))),
-      dec(0),
-    );
-    const rawPaid = buyback.payments.length > 0 ? netPayments : toDec(buyback.paidAmount);
-    return rawPaid.gt(0) ? rawPaid : dec(0);
+    const targetTotal = input.billPayable.gt(0) ? input.billPayable : input.totalLinePayable;
+    if (targetTotal.lte(0)) return dec(0);
+    if (input.totalLinePayable.gt(0)) {
+      if (targetTotal.eq(input.totalLinePayable)) return input.linePayable;
+      return targetTotal.mul(input.linePayable).div(input.totalLinePayable);
+    }
+    if (input.totalWeight.gt(0)) {
+      return targetTotal.mul(input.lineWeight).div(input.totalWeight);
+    }
+    return dec(0);
+  }
+
+  /**
+   * ຕົ້ນທຶນຄຳເກົ່າຈາກ Exchange (LAK):
+   * - ຄຳດີ / ຄຳຫຍຸບ = (ນ້ຳໜັກຄຳເກົ່າ × ຈຳນວນ) ÷ 15 × ລາຄາຊື້ຄືນຮູບປະພັນ 1 ບາດ (ຈາກ snapshot ຂອງບິນ)
+   * - ຄຳແທ່ງ        = (ນ້ຳໜັກຄຳເກົ່າ × ຈຳນວນ) ÷ 15 × ລາຄາຊື້ຄືນຄຳແທ່ງ 1 ບາດ (ຈາກ snapshot ຂອງບິນ)
+   */
+  private exchangeOldLineCost(input: {
+    weightG: Decimal;
+    goldTypeCode: string;
+    snapshotLines?: Array<{ tierCode: string; buybackPrice: Prisma.Decimal }>;
+    fallbackRates: { buyback1BahtForGoldType: (code: string) => Decimal };
+  }): Decimal {
+    if (input.weightG.lte(0)) return dec(0);
+    const jwLine = input.snapshotLines?.find((l) => l.tierCode === TierCode.JW_BAHT_1);
+    const barLine = input.snapshotLines?.find((l) => l.tierCode === TierCode.BAR_BAHT_1);
+    const jewelry1Baht = jwLine
+      ? toDec(jwLine.buybackPrice)
+      : input.fallbackRates.buyback1BahtForGoldType('GOOD');
+    const bar1Baht = barLine
+      ? toDec(barLine.buybackPrice)
+      : jwLine
+        ? jewelry1Baht
+        : input.fallbackRates.buyback1BahtForGoldType('BAR');
+    const price1Baht = input.goldTypeCode === 'BAR' ? bar1Baht : jewelry1Baht;
+    return input.weightG.div(GRAMS_PER_BAHT).mul(price1Baht);
   }
 
   /**
@@ -1051,8 +1093,7 @@ export class StockService {
       weightG: Prisma.Decimal;
       quantity: number;
       goldPercent: Prisma.Decimal | null;
-      paidAmount: Prisma.Decimal;
-      payments: Array<{ amountLak: Prisma.Decimal; changeLak: Prisma.Decimal }>;
+      payableAmount: Prisma.Decimal;
       lines: Array<{
         goldTypeId: string;
         weightG: Prisma.Decimal;
@@ -1064,13 +1105,13 @@ export class StockService {
     targetGoldTypeId?: string,
     boiledTypeIds?: Set<string>,
   ) {
-    const actualPaid = this.actualBuybackPaid(buyback);
+    const billPayable = this.buybackPayableCost(buyback);
     if (buyback.lines.length === 0) {
       return {
         weightG: toDec(buyback.weightG),
         quantity: buyback.quantity,
         goldPercent: buyback.goldPercent,
-        payableAmount: actualPaid,
+        payableAmount: billPayable,
       };
     }
 
@@ -1100,11 +1141,13 @@ export class StockService {
       dec(0),
     );
 
-    const payableAmount = totalPayable.gt(0)
-      ? actualPaid.mul(matchingPayable).div(totalPayable)
-      : totalWeight.gt(0)
-        ? actualPaid.mul(weightG).div(totalWeight)
-        : dec(0);
+    const payableAmount = this.buybackLineCostShare({
+      billPayable,
+      totalLinePayable: totalPayable,
+      totalWeight,
+      linePayable: matchingPayable,
+      lineWeight: weightG,
+    });
 
     const goldPercent =
       matchingLines.find((l) => l.goldPercent !== null)?.goldPercent ?? buyback.goldPercent;
@@ -1144,8 +1187,7 @@ export class StockService {
         weightG: true,
         quantity: true,
         goldPercent: true,
-        paidAmount: true,
-        payments: { select: { amountLak: true, changeLak: true } },
+        payableAmount: true,
         lines: {
           select: {
             goldTypeId: true,
@@ -1244,7 +1286,7 @@ export class StockService {
   /**
    * ຍອດຄຳເກົ່າ ແລະ ຕົ້ນທຶນທີ່ຮັບເຂົ້າໃນຊ່ວງເວລາ ແຍກຕາມວັນທີທ້ອງຖິ່ນ ແລະ ປະເພດຄຳ:
    * - ນ້ຳໜັກ Buyback + ນ້ຳໜັກຄຳເກົ່າເຕັມຈຳນວນຈາກການປ່ຽນ (`oldLines`).
-   * - ຕົ້ນທຶນ Buyback = ເງິນທີ່ຈ່າຍຈິງ; ຕົ້ນທຶນ Exchange = ເງິນທີ່ຈ່າຍຈິງ + ມູນຄ່າຄຳໃໝ່ທີ່ແລກອອກ.
+   * - ຕົ້ນທຶນ Buyback = ລວມເງິນທີ່ຕ້ອງຈ່າຍ (LAK); ຕົ້ນທຶນ Exchange = ນ້ຳໜັກຄຳເກົ່າ ÷ 15 × ລາຄາຊື້ຄືນ 1 ບາດ (ຮູບປະພັນ ຫຼື ຄຳແທ່ງ).
    * - ຂ້າມບິນເກົ່າທີ່ເຄີຍລົງ `StockOldLedger` ໂດຍກົງກ່ອນມີລະບົບ Handover.
    */
   private async loadReceivedByDateAndType(
@@ -1286,11 +1328,9 @@ export class StockService {
           weightG: true,
           quantity: true,
           payableAmount: true,
-          paidAmount: true,
           lines: {
             select: { goldTypeId: true, weightG: true, quantity: true, payableAmount: true },
           },
-          payments: { select: { amountLak: true, changeLak: true } },
         },
       }),
       client.goldExchange.findMany({
@@ -1306,19 +1346,28 @@ export class StockService {
           code: true,
           approvedAt: true,
           createdAt: true,
-          totalPayable: true,
-          paidAmount: true,
+          snapshot: {
+            select: {
+              lines: {
+                where: { tierCode: { in: [TierCode.JW_BAHT_1, TierCode.BAR_BAHT_1] } },
+                select: { tierCode: true, buybackPrice: true },
+              },
+            },
+          },
           oldLines: {
-            select: { goldTypeId: true, weightG: true, quantity: true },
+            select: {
+              goldTypeId: true,
+              weightG: true,
+              quantity: true,
+              goldType: { select: { code: true } },
+            },
           },
           newLines: {
             select: {
               weightG: true,
               quantity: true,
-              goldSku: { select: { goldItem: { select: { code: true } } } },
             },
           },
-          payments: { select: { amountLak: true, changeLak: true } },
         },
       }),
       client.oldGoldTransfer.findMany({
@@ -1373,7 +1422,7 @@ export class StockService {
     for (const buyback of buybacks) {
       if (legacySet.has(`Buyback ${buyback.code}`)) continue;
       const dateKey = this.localDateKey(buyback.confirmedAt ?? buyback.approvedAt ?? buyback.createdAt);
-      const actualPaid = this.actualBuybackPaid(buyback);
+      const billPayable = this.buybackPayableCost(buyback);
 
       const lines =
         buyback.lines.length > 0
@@ -1400,12 +1449,14 @@ export class StockService {
         entry.receivedG = entry.receivedG.plus(line.weightG);
         entry.quantity += line.quantity;
 
-        const paidShare = totalPayable.gt(0)
-          ? actualPaid.mul(line.payableAmount).div(totalPayable)
-          : totalWeight.gt(0)
-            ? actualPaid.mul(line.weightG).div(totalWeight)
-            : dec(0);
-        entry.receivedPaid = entry.receivedPaid.plus(paidShare);
+        const costShare = this.buybackLineCostShare({
+          billPayable,
+          totalLinePayable: totalPayable,
+          totalWeight,
+          linePayable: line.payableAmount,
+          lineWeight: line.weightG,
+        });
+        entry.receivedPaid = entry.receivedPaid.plus(costShare);
       }
     }
 
@@ -1423,29 +1474,6 @@ export class StockService {
         dec(0),
       );
 
-      // ຖ້າ totalPayable <= 0 ແປວ່າລູກຄ້າຈ່າຍຄ່າທຳນຽມ/ສ່ວນຕ່າງໃຫ້ຮ້ານ (ຮ້ານບໍ່ໄດ້ຈ່າຍເງິນສົດ = 0).
-      let actualPaid = dec(0);
-      if (toDec(exchange.totalPayable).gt(0)) {
-        const netPayments = exchange.payments.reduce(
-          (sum, p) => sum.plus(toDec(p.amountLak).minus(toDec(p.changeLak))),
-          dec(0),
-        );
-        const rawPaid = exchange.payments.length > 0 ? netPayments : toDec(exchange.paidAmount);
-        if (rawPaid.gt(0)) actualPaid = rawPaid;
-      }
-
-      // ມູນຄ່າຄຳໃໝ່ທີ່ແລກອອກ ຄິດຈາກລາຄາຊື້ຄືນ 1 ບາດ ÷ 15 ໃນ /admin/products;
-      // ຖ້າຄຳໃໝ່ຫຼາຍກວ່າຄຳເກົ່າ ສ່ວນເກີນແມ່ນລູກຄ້າຊື້ເພີ່ມດ້ວຍເງິນສົດ ຈຶ່ງຄິດສັດສ່ວນແລກເທົ່າຄຳເກົ່າ.
-      const rawNewGoldValue = exchange.newLines.reduce((sum, l) => {
-        const w = toDec(l.weightG).mul(l.quantity);
-        const ratePerG = productRates.perGramForSkuItem(l.goldSku?.goldItem?.code);
-        return sum.plus(w.mul(ratePerG));
-      }, dec(0));
-      const swappedNewGoldValue = newTotal.gt(oldTotal)
-        ? rawNewGoldValue.mul(oldTotal).div(newTotal)
-        : rawNewGoldValue;
-      const totalExchangeCost = actualPaid.plus(swappedNewGoldValue);
-
       for (const line of exchange.oldLines) {
         const w = toDec(line.weightG).mul(line.quantity);
         const ratio = w.div(oldTotal);
@@ -1453,7 +1481,14 @@ export class StockService {
         entry.receivedG = entry.receivedG.plus(w);
         entry.quantity += line.quantity;
         entry.newWeightG = entry.newWeightG.plus(ratio.mul(newTotal));
-        entry.receivedPaid = entry.receivedPaid.plus(ratio.mul(totalExchangeCost));
+        entry.receivedPaid = entry.receivedPaid.plus(
+          this.exchangeOldLineCost({
+            weightG: w,
+            goldTypeCode: line.goldType.code,
+            snapshotLines: exchange.snapshot?.lines,
+            fallbackRates: productRates,
+          }),
+        );
       }
     }
 
@@ -1585,7 +1620,7 @@ export class StockService {
       const rawReceivedG = carryG.plus(todayReceivedG);
       const receivedG = rawReceivedG.isNegative() ? dec(0) : rawReceivedG;
 
-      // ຕົ້ນທຶນຮັບມາ (①) = ຕົ້ນທຶນຈ່າຍຈິງຕາມບິນ Buyback / Exchange (+ ຍອດຍົກມາ / ໂອນປະເພດ)
+      // ຕົ້ນທຶນຮັບມາ (①) = ລວມເງິນທີ່ຕ້ອງຈ່າຍ (Buyback) / ຕົ້ນທຶນ Exchange (+ ຍອດຍົກມາ / ໂອນປະເພດ)
       const rawReceivedPaid = carryPaid.plus(todayReceivedPaid);
       const receivedPaid = rawReceivedPaid.isNegative() ? dec(0) : rawReceivedPaid;
 
@@ -1921,8 +1956,6 @@ export class StockService {
           quantity: true,
           goldPercent: true,
           payableAmount: true,
-          paidAmount: true,
-          payments: { select: { amountLak: true, changeLak: true } },
           lines: {
             select: {
               goldTypeId: true,
@@ -1942,9 +1975,17 @@ export class StockService {
         },
         select: {
           code: true,
+          snapshot: {
+            select: {
+              lines: {
+                where: { tierCode: { in: [TierCode.JW_BAHT_1, TierCode.BAR_BAHT_1] } },
+                select: { tierCode: true, buybackPrice: true },
+              },
+            },
+          },
           oldLines: {
             where: { goldTypeId: handover.goldTypeId },
-            select: { weightG: true, quantity: true, shopBuybackPrice: true },
+            select: { weightG: true, quantity: true, goldType: { select: { code: true } } },
           },
         },
       }),
@@ -1996,6 +2037,9 @@ export class StockService {
       unhandedSourceCost = unhandedSourceCost.plus(share.payableAmount);
     }
 
+    const fallbackExchangeRates =
+      exchangeRows.length > 0 ? await this.loadProductBuybackRates(tx) : null;
+
     for (const ex of exchangeRows) {
       const exWeight = ex.oldLines.reduce(
         (sum, line) => sum.plus(toDec(line.weightG).mul(line.quantity)),
@@ -2007,7 +2051,15 @@ export class StockService {
       }
       unhandedSourceWeight = unhandedSourceWeight.plus(exWeight);
       for (const line of ex.oldLines) {
-        unhandedSourceCost = unhandedSourceCost.plus(toDec(line.shopBuybackPrice));
+        const w = toDec(line.weightG).mul(line.quantity);
+        unhandedSourceCost = unhandedSourceCost.plus(
+          this.exchangeOldLineCost({
+            weightG: w,
+            goldTypeCode: line.goldType.code,
+            snapshotLines: ex.snapshot?.lines,
+            fallbackRates: fallbackExchangeRates!,
+          }),
+        );
       }
     }
 
@@ -2394,7 +2446,16 @@ export class StockService {
   async oldGoldSummary(client: Prisma.TransactionClient | PrismaService = this.prisma) {
     const { rows, productRates } = await this.computeOldGoldPoolState(client);
 
-    return rows.map((r) => {
+    return rows
+      .filter(
+        (r) =>
+          r.goldType.isActive ||
+          r.carryG.gt(0) ||
+          r.receivedG.gt(0) ||
+          r.handedG.gt(0) ||
+          r.shownRemainingG.gt(0),
+      )
+      .map((r) => {
       const receivedAverage = goldTypeAverage(r.receivedPaid, r.receivedG, dec(0), true);
       const average = goldTypeAverage(r.shownRemainingPaid, r.shownRemainingG, dec(0), true);
 
@@ -2467,8 +2528,9 @@ export class StockService {
     if (!fromType || !toType) {
       throw new NotFoundException('ບໍ່ພົບປະເພດຄຳທີ່ເລືອກ');
     }
-    if (fromType.code === 'BOILED' || toType.code === 'BOILED') {
-      throw new BadRequestException('ຄຳຕົ້ມ ບໍ່ສາມາດໂອນປ່ຽນປະເພດໄດ້');
+    const allowedTransferCodes = new Set(['GOOD', 'HUMP']);
+    if (!allowedTransferCodes.has(fromType.code) || !allowedTransferCodes.has(toType.code)) {
+      throw new BadRequestException('ສາມາດປ່ຽນປະເພດຄຳໄດ້ສະເພາະ ຄຳດີ ແລະ ຄຳຫຍຸບ ເທົ່ານັ້ນ');
     }
 
     const day = await this.businessDay.current();
@@ -2658,11 +2720,9 @@ export class StockService {
               quantity: true,
               goldPercent: true,
               payableAmount: true,
-              paidAmount: true,
               customer: { select: { phone: true } },
               goldType: { select: { id: true, code: true, nameLo: true } },
               goldItem: { select: { nameLo: true } },
-              payments: { select: { amountLak: true, changeLak: true } },
               lines: {
                 select: {
                   id: true,
@@ -2713,9 +2773,15 @@ export class StockService {
               createdAt: true,
               createdById: true,
               approvedById: true,
-              totalPayable: true,
-              paidAmount: true,
               customer: { select: { phone: true } },
+              snapshot: {
+                select: {
+                  lines: {
+                    where: { tierCode: { in: [TierCode.JW_BAHT_1, TierCode.BAR_BAHT_1] } },
+                    select: { tierCode: true, buybackPrice: true },
+                  },
+                },
+              },
               oldLines: {
                 select: {
                   id: true,
@@ -2726,14 +2792,6 @@ export class StockService {
                   goldItem: { select: { nameLo: true } },
                 },
               },
-              newLines: {
-                select: {
-                  weightG: true,
-                  quantity: true,
-                  goldSku: { select: { goldItem: { select: { code: true } } } },
-                },
-              },
-              payments: { select: { amountLak: true, changeLak: true } },
             },
             orderBy: [{ approvedAt: 'desc' }, { createdAt: 'desc' }],
             take: fetchTake,
@@ -2762,7 +2820,7 @@ export class StockService {
 
     for (const bb of buybacks) {
       const receivedAt = bb.confirmedAt ?? bb.approvedAt ?? bb.createdAt;
-      const actualPaid = this.actualBuybackPaid(bb);
+      const billPayable = this.buybackPayableCost(bb);
       const rawLines =
         bb.lines.length > 0
           ? bb.lines.map((l) => ({
@@ -2791,11 +2849,13 @@ export class StockService {
 
       for (const line of rawLines) {
         if (query.goldTypeId && line.goldType.id !== query.goldTypeId) continue;
-        const paidShare = totalPayable.gt(0)
-          ? actualPaid.mul(line.payableAmount).div(totalPayable)
-          : totalWeight.gt(0)
-            ? actualPaid.mul(line.weightG).div(totalWeight)
-            : dec(0);
+        const costLak = this.buybackLineCostShare({
+          billPayable,
+          totalLinePayable: totalPayable,
+          totalWeight,
+          linePayable: line.payableAmount,
+          lineWeight: line.weightG,
+        });
 
         entries.push({
           id: `bb:${bb.id}:${line.id}`,
@@ -2809,7 +2869,7 @@ export class StockService {
           weightG: line.weightG.toFixed(),
           quantity: line.quantity,
           goldPercent: line.goldPercent ? line.goldPercent.toFixed() : null,
-          costLak: paidShare.toFixed(),
+          costLak: costLak.toFixed(),
           createdById: bb.createdById,
           approvedById: bb.approvedById,
         });
@@ -2818,41 +2878,16 @@ export class StockService {
 
     for (const ex of exchanges) {
       const receivedAt = ex.approvedAt ?? ex.createdAt;
-      const oldTotal = ex.oldLines.reduce(
-        (sum, l) => sum.plus(toDec(l.weightG).mul(l.quantity)),
-        dec(0),
-      );
-      if (oldTotal.lte(0)) continue;
-
-      const newTotal = ex.newLines.reduce(
-        (sum, l) => sum.plus(toDec(l.weightG).mul(l.quantity)),
-        dec(0),
-      );
-
-      let actualPaid = dec(0);
-      if (toDec(ex.totalPayable).gt(0)) {
-        const netPayments = ex.payments.reduce(
-          (sum, p) => sum.plus(toDec(p.amountLak).minus(toDec(p.changeLak))),
-          dec(0),
-        );
-        const rawPaid = ex.payments.length > 0 ? netPayments : toDec(ex.paidAmount);
-        if (rawPaid.gt(0)) actualPaid = rawPaid;
-      }
-
-      const rawNewGoldValue = ex.newLines.reduce((sum, l) => {
-        const w = toDec(l.weightG).mul(l.quantity);
-        const ratePerG = productRates ? productRates.perGramForSkuItem(l.goldSku?.goldItem?.code) : dec(0);
-        return sum.plus(w.mul(ratePerG));
-      }, dec(0));
-      const swappedNewGoldValue = newTotal.gt(oldTotal)
-        ? rawNewGoldValue.mul(oldTotal).div(newTotal)
-        : rawNewGoldValue;
-      const totalExchangeCost = actualPaid.plus(swappedNewGoldValue);
-
       for (const line of ex.oldLines) {
         if (query.goldTypeId && line.goldType.id !== query.goldTypeId) continue;
         const w = toDec(line.weightG).mul(line.quantity);
-        const ratio = w.div(oldTotal);
+        if (w.lte(0)) continue;
+        const costLak = this.exchangeOldLineCost({
+          weightG: w,
+          goldTypeCode: line.goldType.code,
+          snapshotLines: ex.snapshot?.lines,
+          fallbackRates: productRates!,
+        });
         entries.push({
           id: `ex:${ex.id}:${line.id}`,
           refId: ex.id,
@@ -2865,7 +2900,7 @@ export class StockService {
           weightG: w.toFixed(),
           quantity: line.quantity,
           goldPercent: null,
-          costLak: ratio.mul(totalExchangeCost).toFixed(),
+          costLak: costLak.toFixed(),
           createdById: ex.createdById,
           approvedById: ex.approvedById,
         });
@@ -2975,11 +3010,10 @@ export class StockService {
       },
       select: {
         id: true, code: true, goldTypeId: true, weightG: true, quantity: true,
-        goldPercent: true, payableAmount: true, paidAmount: true, createdAt: true,
+        goldPercent: true, payableAmount: true, createdAt: true,
         goldItem: { select: { nameLo: true } },
         goldType: { select: { nameLo: true } },
         customer: { select: { phone: true } },
-        payments: { select: { amountLak: true, changeLak: true } },
         lines: {
           select: {
             goldTypeId: true,

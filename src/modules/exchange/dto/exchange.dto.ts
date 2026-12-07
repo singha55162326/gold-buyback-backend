@@ -46,6 +46,8 @@ export class ExchangeNewLineDto {
   @IsString() goldSkuId: string;
   @IsOptional() @IsString() cabinetId?: string;
   @IsDecimalString({ labelLo: 'ນ້ຳໜັກ' }) weightG: string;
+  /** ເກນນ້ຳໜັກ standard (ອັດຕະໂນມັດ) — derived server-side from SKU weight & category. */
+  @IsOptional() @IsDecimalString({ labelLo: 'ເກນນ້ຳໜັກ' }) standardWeightG?: string;
   @IsInt() @Min(1) quantity: number;
   @IsOptional() @IsDecimalString({ labelLo: 'ຄ່າຄຳຫຍຸບ' }) humpFee?: string;
   @IsOptional() @IsDecimalString({ labelLo: 'ຄ່າປ່ຽນຄຳແທ່ງ' }) barConvertFee?: string;

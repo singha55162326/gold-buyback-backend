@@ -55,14 +55,12 @@ const BANK_SIGN: Record<string, 1 | -1> = {
 /**
  * TOR §3.7 Module Cash / Module Bank, §4.1 ກະເປົ໋າເງິນສົດ and §6 approvals.
  *
- * The rule that shapes this module is §6's withdrawal workflow:
+ * §6's withdrawal/handover workflow:
  *
- *   payment ກົດເບີກ -> FC ກົດ Approve -> payment ກົດຢືນຢັນຮັບເງິນ
- *     -> ຍອດເງິນຈຶ່ງຈະລົບອອກຈາກ Module Cash ຕົວຈິງ
- *
- * Money moves on the THIRD step, not the second. An approved-but-unconfirmed
- * request is a promise, not a transaction, so the cash ledger keeps matching
- * the notes actually in the drawer.
+ *   - WITHDRAW (ເບີກເງິນ): payment ຢືນຢັນການເບີກເງິນ -> FC ກົດ Approve
+ *       -> payment ກົດຢືນຢັນຮັບເງິນ -> COMPLETED & ຍອດເງິນເຄື່ອນໄຫວ
+ *   - HANDOVER (ມອບເງິນ): payment ຢືນຢັນການມອບເງິນ -> FC ກົດ Approve
+ *       -> COMPLETED & ຍອດເງິນເຄື່ອນໄຫວທັນທີ
  */
 @Injectable()
 export class CashService {
@@ -151,7 +149,12 @@ export class CashService {
     return request;
   }
 
-  /** Financial Controller approves or rejects (TOR §6). */
+  /**
+   * Financial Controller approves or rejects (TOR §6).
+   *
+   * - WITHDRAW: transitions to APPROVED and waits for Payment to confirm receipt (`completeRequest`).
+   * - HANDOVER: transitions straight to COMPLETED and posts the cash movement immediately.
+   */
   async reviewRequest(id: string, dto: ReviewCashRequestDto, user: AuthenticatedUser) {
     const request = await this.prisma.cashRequest.findFirst({
       where: { id, deletedAt: null },
@@ -159,8 +162,16 @@ export class CashService {
     });
     if (!request) throw new NotFoundException('ບໍ່ພົບລາຍການ');
 
-    const next = dto.decision === 'APPROVED' ? 'APPROVED' : 'REJECTED';
-    this.approval.assertTransition(request.status, next);
+    const decisionStatus = dto.decision === 'APPROVED' ? 'APPROVED' : 'REJECTED';
+    this.approval.assertTransition(request.status, decisionStatus);
+
+    const completesOnApprove = dto.decision === 'APPROVED' && request.direction === 'HANDOVER';
+    const next =
+      dto.decision === 'REJECTED'
+        ? 'REJECTED'
+        : completesOnApprove
+          ? 'COMPLETED'
+          : 'APPROVED';
 
     if (dto.decision === 'APPROVED' && request.direction === 'WITHDRAW') {
       const [currentBalances, reservedLines] = await Promise.all([
@@ -199,16 +210,56 @@ export class CashService {
       }
     }
 
+    const day = completesOnApprove ? await this.businessDay.current() : null;
+
     return this.prisma.$transaction(async (tx) => {
-      const updated = await tx.cashRequest.update({
-        where: { id },
+      if (dto.decision === 'APPROVED') {
+        if (request.direction === 'HANDOVER') {
+          await this.assertShiftWalletAndBankFunds(
+            request.shiftId,
+            request.lines.map((line) => ({
+              method: 'CASH',
+              currency: line.currency,
+              amount: line.amount,
+            })),
+            'ການມອບເງິນຄືນ',
+            { excludeCashRequestId: request.id, client: tx },
+          );
+        } else {
+          // Lock shift row and verify shift is still OPEN so WITHDRAW is not approved into a closed shift.
+          await tx.$queryRaw`SELECT id FROM shifts WHERE id = ${request.shiftId} FOR UPDATE`;
+          const shift = await tx.shift.findUnique({
+            where: { id: request.shiftId },
+            select: { status: true },
+          });
+          if (!shift || shift.status !== 'OPEN') {
+            throw new BadRequestException(
+              'ກະຂອງຜູ້ຮ້ອງຂໍບໍ່ໄດ້ເປີດຢູ່ — ບໍ່ສາມາດເບີກເງິນເຂົ້າກະທີ່ປິດແລ້ວໄດ້',
+            );
+          }
+        }
+      }
+
+      const now = new Date();
+      const claim = await tx.cashRequest.updateMany({
+        where: { id, status: request.status, deletedAt: null },
         data: {
           status: next,
           approvedById: user.id,
-          approvedAt: new Date(),
+          approvedAt: now,
+          ...(completesOnApprove ? { completedAt: now } : {}),
           rejectReason: dto.decision === 'REJECTED' ? (dto.reason ?? null) : null,
         },
       });
+      if (claim.count !== 1) {
+        throw new ConflictException('ສະຖານະລາຍການມີການປ່ຽນແປງແລ້ວ — ກະລຸນາໂຫຼດຄືນ');
+      }
+
+      if (completesOnApprove && day) {
+        await this.postCashRequestTransactions(tx, request, day.id, user.id);
+      }
+
+      const updated = await tx.cashRequest.findUniqueOrThrow({ where: { id } });
 
       await this.audit.record(
         {
@@ -218,6 +269,12 @@ export class CashService {
           entityId: id,
           before: { status: request.status },
           after: { status: next },
+          summary:
+            dto.decision === 'APPROVED'
+              ? `ອະນຸມັດ${request.direction === 'WITHDRAW' ? 'ເບີກເງິນ' : 'ມອບເງິນ'} — ${request.lines
+                  .map((l) => `${l.currency} ${l.amount.toFixed(0)}`)
+                  .join(' · ')}`
+              : `ປະຕິເສດ${request.direction === 'WITHDRAW' ? 'ເບີກເງິນ' : 'ມອບເງິນ'}`,
         },
         tx,
       );
@@ -227,9 +284,11 @@ export class CashService {
           kind: 'APPROVAL_RESULT',
           recipientUserId: request.requestedById,
           title:
-            dto.decision === 'APPROVED'
-              ? 'ການເບີກ/ມອບເງິນຖືກອະນຸມັດ — ກະລຸນາກົດຢືນຢັນ'
-              : 'ການເບີກ/ມອບເງິນຖືກປະຕິເສດ',
+            dto.decision === 'REJECTED'
+              ? 'ການເບີກ/ມອບເງິນຖືກປະຕິເສດ'
+              : request.direction === 'WITHDRAW'
+                ? 'ການເບີກເງິນຖືກອະນຸມັດ — ກະລຸນາກົດຢືນຢັນຮັບເງິນ'
+                : 'ການມອບເງິນຖືກອະນຸມັດ — ສຳເລັດແລ້ວ',
           body: dto.reason ?? undefined,
           refType: 'CashRequest',
           refId: id,
@@ -241,8 +300,39 @@ export class CashService {
     });
   }
 
+  private async postCashRequestTransactions(
+    tx: Prisma.TransactionClient,
+    request: {
+      id: string;
+      shiftId: string;
+      direction: 'WITHDRAW' | 'HANDOVER';
+      note: string | null;
+      lines: Array<{ currency: Currency; amount: Prisma.Decimal }>;
+    },
+    businessDayId: string,
+    actorId: string,
+  ): Promise<void> {
+    const type = request.direction === 'WITHDRAW' ? 'OUT' : 'IN';
+    for (const line of request.lines) {
+      await tx.cashTransaction.create({
+        data: {
+          businessDayId,
+          shiftId: request.shiftId,
+          type,
+          currency: line.currency,
+          amount: line.amount,
+          refType: 'CashRequest',
+          refId: request.id,
+          note: request.note ?? null,
+          createdById: actorId,
+        },
+      });
+    }
+  }
+
   /**
-   * payment ກົດ 'Completed' — the point at which cash actually moves.
+   * payment ກົດ 'ຢືນຢັນຮັບເງິນ' (Completed) ສຳລັບ WITHDRAW ຫຼັງ FC Approve
+   * (ແລະ ຮອງຮັບລາຍການ HANDOVER ເກົ່າທີ່ອາດຄ້າງຢູ່ໃນສະຖານະ APPROVED) — the point at which cash moves.
    *
    * ເບີກເງິນ (+) takes money OUT of the shop's cash into the cashier's float;
    * ມອບເງິນ (-) returns it. Both are recorded from the shop's perspective.
@@ -275,7 +365,6 @@ export class CashService {
     }
 
     const day = await this.businessDay.current();
-    const type = request.direction === 'WITHDRAW' ? 'OUT' : 'IN';
 
     return this.prisma.$transaction(async (tx) => {
       if (request.direction === 'HANDOVER') {
@@ -289,28 +378,30 @@ export class CashService {
           'ການມອບເງິນຄືນ',
           { excludeCashRequestId: request.id, client: tx },
         );
-      }
-
-      for (const line of request.lines) {
-        await tx.cashTransaction.create({
-          data: {
-            businessDayId: day.id,
-            shiftId: request.shiftId,
-            type,
-            currency: line.currency,
-            amount: line.amount,
-            refType: 'CashRequest',
-            refId: request.id,
-            note: request.note ?? null,
-            createdById: user.id,
-          },
+      } else {
+        await tx.$queryRaw`SELECT id FROM shifts WHERE id = ${request.shiftId} FOR UPDATE`;
+        const shift = await tx.shift.findUnique({
+          where: { id: request.shiftId },
+          select: { status: true },
         });
+        if (!shift || shift.status !== 'OPEN') {
+          throw new BadRequestException(
+            'ກະຂອງຜູ້ຮ້ອງຂໍບໍ່ໄດ້ເປີດຢູ່ — ບໍ່ສາມາດຢືນຢັນຮັບເງິນເຂົ້າກະທີ່ປິດແລ້ວໄດ້',
+          );
+        }
       }
 
-      const updated = await tx.cashRequest.update({
-        where: { id },
+      const claim = await tx.cashRequest.updateMany({
+        where: { id, status: request.status, deletedAt: null },
         data: { status: 'COMPLETED', completedAt: new Date() },
       });
+      if (claim.count !== 1) {
+        throw new ConflictException('ສະຖານະລາຍການມີການປ່ຽນແປງແລ້ວ — ກະລຸນາໂຫຼດຄືນ');
+      }
+
+      await this.postCashRequestTransactions(tx, request, day.id, user.id);
+
+      const updated = await tx.cashRequest.findUniqueOrThrow({ where: { id } });
 
       await this.audit.record(
         {
@@ -1173,7 +1264,7 @@ export class CashService {
     const source = refTypes?.length ? { refType: { in: refTypes } } : {};
 
     const [accounts, rows, priorRows, netBalances] = await Promise.all([
-      this.prisma.bankAccount.findMany({ where: { isActive: true }, orderBy: { sortOrder: 'asc' } }),
+      this.prisma.bankAccount.findMany({ orderBy: { sortOrder: 'asc' } }),
       this.prisma.bankTransaction.groupBy({
         by: ['bankAccountId', 'currency', 'type'],
         where: { deletedAt: null, businessDay: { date }, ...source },
@@ -1205,8 +1296,8 @@ export class CashService {
       return { inflow, outflow };
     };
 
-    return accounts.flatMap((account) =>
-      CURRENCIES.map((currency) => {
+    return accounts.flatMap((account) => {
+      const currencyRows = CURRENCIES.map((currency) => {
         const day = movement(rows, account.id, currency);
         const before = movement(priorRows, account.id, currency);
         const opening = before.inflow.minus(before.outflow);
@@ -1227,9 +1318,23 @@ export class CashService {
           actual: actual.toFixed(),
           net: net ? net.toFixed() : null,
           variance: net ? actual.minus(net).toFixed() : null,
+          hasActivity:
+            !day.inflow.isZero() ||
+            !day.outflow.isZero() ||
+            !opening.isZero() ||
+            !actual.isZero() ||
+            net !== undefined,
         };
-      }),
-    );
+      });
+
+      // Keep inactive banks only while they still carry balance or today's activity
+      // so COH / Wealth / Module Bank never lose deposits after soft deactivation.
+      if (!account.isActive && currencyRows.every((r) => !r.hasActivity)) {
+        return [];
+      }
+
+      return currencyRows.map(({ hasActivity: _hasActivity, ...row }) => row);
+    });
   }
 
   /** ADMIN/MANAGER only — enforced by @Roles on the controller. */

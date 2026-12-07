@@ -105,8 +105,16 @@ let BuybackService = class BuybackService {
         if (goldTypes.length !== typeIds.length)
             throw new common_1.NotFoundException('ບໍ່ພົບປະເພດຄຳ');
         const typeById = new Map(goldTypes.map((t) => [t.id, t]));
+        const itemIds = [...new Set(lines.map((l) => l.goldItemId).filter((id) => Boolean(id)))];
+        const goldItems = itemIds.length
+            ? await this.prisma.goldItem.findMany({ where: { id: { in: itemIds }, deletedAt: null } })
+            : [];
+        const itemById = new Map(goldItems.map((i) => [i.id, i]));
         return lines.map((line, index) => {
             const goldType = typeById.get(line.goldTypeId);
+            if (line.goldItemId && !itemById.has(line.goldItemId)) {
+                throw new common_1.NotFoundException(`ບໍ່ພົບລາຍການສິນຄ້າ (ແຖວທີ ${index + 1})`);
+            }
             const weight = (0, domain_1.dec)(line.weightG);
             if (!weight.isFinite() || weight.lte(0)) {
                 throw new common_1.BadRequestException(`ນ້ຳໜັກຕ້ອງໃຫຍ່ກວ່າ 0 (ແຖວທີ ${index + 1})`);
@@ -118,6 +126,12 @@ let BuybackService = class BuybackService {
                 throw new common_1.BadRequestException(`ຄຳຮ້ານ KPV ບໍ່ຮອງຮັບປະເພດຄຳຕົ້ມ — ກະລຸນາເລືອກແຫຼ່ງທີ່ມາ "ຄຳຮ້ານອື່ນ" (ແຖວທີ ${index + 1})`);
             }
             const kind = source === 'OTHER_SHOP' ? 'BOILED' : this.kindFor(goldType.code);
+            if ((kind === 'GOOD' || kind === 'HUMP') && line.goldItemId) {
+                const item = itemById.get(line.goldItemId);
+                if (item?.code === 'GOLD_BAR') {
+                    throw new common_1.BadRequestException(`ຄຳດີ ຫຼື ຄຳຫຍຸບ ບໍ່ສາມາດເລືອກລາຍການ "ຄຳແທ່ງ" ໄດ້ (ແຖວທີ ${index + 1})`);
+                }
+            }
             if (kind === 'BOILED') {
                 if (!/^\d{1,15}(\.\d{1,2})?$/.test(line.weightG.trim())) {
                     throw new common_1.BadRequestException(`ນ້ຳໜັກຄຳຮ້ານອື່ນ ປ້ອນຫຼັງຈຸດໄດ້ບໍ່ເກີນ 2 ຕົວ (ແຖວທີ ${index + 1})`);
@@ -905,6 +919,9 @@ let BuybackService = class BuybackService {
             const rawAmount = (0, domain_1.dec)(line.amount);
             if (!rawAmount.isFinite() || rawAmount.lte(0)) {
                 throw new common_1.BadRequestException('ຈຳນວນເງິນຕ້ອງໃຫຍ່ກວ່າ 0');
+            }
+            if (line.method === 'CASH' && !rawAmount.isInteger()) {
+                throw new common_1.BadRequestException('ຈຳນວນເງິນສົດຕ້ອງເປັນຈຳນວນເຕັມ (ບໍ່ມີທົດສະນິຍົມ)');
             }
             const isCashLak = line.method === 'CASH' && line.currency === 'LAK';
             const amount = isCashLak ? (0, domain_1.roundDownCashLak)(rawAmount) : rawAmount;

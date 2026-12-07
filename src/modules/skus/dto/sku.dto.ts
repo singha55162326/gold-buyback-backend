@@ -1,9 +1,15 @@
-import { IsBoolean, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { IsBoolean, IsIn, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import type { GoldCategoryCode } from '@prisma/client';
 import { IsDecimalString } from '../../../common/dto/decimal-string.validator';
 
 export class CreateSkuDto {
   @IsString()
   goldItemId: string;
+
+  /** ໝວດຄຳ: ຮູບປະພັນ (JEWELRY) ຫຼື ຄຳແທ່ງ (BAR). */
+  @IsOptional()
+  @IsIn(['JEWELRY', 'BAR'])
+  category?: GoldCategoryCode;
 
   /** ຊື່ສິນຄ້າ, e.g. "ສາຍແຂນ". */
   @IsString()
@@ -17,6 +23,10 @@ export class CreateSkuDto {
 }
 
 export class UpdateSkuDto {
+  @IsOptional()
+  @IsIn(['JEWELRY', 'BAR'])
+  category?: GoldCategoryCode;
+
   @IsOptional()
   @IsString()
   @MaxLength(120)

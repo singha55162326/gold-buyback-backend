@@ -29,6 +29,11 @@ export class AdminController {
     return this.admin.listUsers();
   }
 
+  @Get('users/:id/password')
+  getUserPassword(@Param('id') id: string) {
+    return this.admin.getUserPassword(id);
+  }
+
   @Post('users')
   createUser(@Body() dto: CreateUserDto, @CurrentUser() user: AuthenticatedUser) {
     return this.admin.createUser(dto, user);

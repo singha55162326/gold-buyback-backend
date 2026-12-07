@@ -29,6 +29,9 @@ let AdminController = class AdminController {
     listUsers() {
         return this.admin.listUsers();
     }
+    getUserPassword(id) {
+        return this.admin.getUserPassword(id);
+    }
     createUser(dto, user) {
         return this.admin.createUser(dto, user);
     }
@@ -67,6 +70,14 @@ __decorate([
     __metadata("design:paramtypes", []),
     __metadata("design:returntype", void 0)
 ], AdminController.prototype, "listUsers", null);
+__decorate([
+    (0, common_1.Get)('users/:id/password'),
+    openapi.ApiResponse({ status: 200 }),
+    __param(0, (0, common_1.Param)('id')),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String]),
+    __metadata("design:returntype", void 0)
+], AdminController.prototype, "getUserPassword", null);
 __decorate([
     (0, common_1.Post)('users'),
     openapi.ApiResponse({ status: 201 }),

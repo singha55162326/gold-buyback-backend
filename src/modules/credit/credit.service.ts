@@ -94,7 +94,7 @@ export class CreditService {
     lines: CreditReceiptDto[],
     rates: Parameters<typeof PricingContextService.rateFor>[0],
     owed: Decimal,
-    options?: { allowEmptyWhenZero?: boolean },
+    options?: { allowEmptyWhenZero?: boolean; cashIntegerOnly?: boolean; allowLakOverpay?: boolean },
   ) {
     if (owed.eq(0)) {
       if (lines.length === 0 && options?.allowEmptyWhenZero) {
@@ -126,6 +126,9 @@ export class CreditService {
       if (!rawAmount.isFinite() || rawAmount.lte(0)) {
         throw new BadRequestException('ຈຳນວນເງິນຕ້ອງໃຫຍ່ກວ່າ 0');
       }
+      if (options?.cashIntegerOnly && dto.method === 'CASH' && !rawAmount.isInteger()) {
+        throw new BadRequestException('ຈຳນວນເງິນສົດຕ້ອງເປັນຈຳນວນເຕັມ (ບໍ່ມີທົດສະນິຍົມ)');
+      }
 
       const isCashLak = dto.method === 'CASH' && dto.currency === 'LAK';
       const amount = isCashLak ? roundDownCashLak(rawAmount) : rawAmount;
@@ -152,24 +155,37 @@ export class CreditService {
     const change = settlement.changeLak;
 
     if (rawChange.gt(0)) {
-      if (lakLegsTotal.gt(owed)) {
-        throw new BadRequestException(
-          `ຈຳນວນເງິນ LAK (${lakLegsTotal.toFixed(0)}) ຕ້ອງບໍ່ເກີນຍອດທີ່ຕ້ອງຮັບ (${owed.toFixed(0)})`,
-        );
+      const allowLakOverpay = options?.allowLakOverpay ?? false;
+      if (!allowLakOverpay) {
+        if (lakLegsTotal.gt(owed)) {
+          throw new BadRequestException(
+            `ຈຳນວນເງິນ LAK (${lakLegsTotal.toFixed(0)}) ຕ້ອງບໍ່ເກີນຍອດທີ່ຕ້ອງຮັບ (${owed.toFixed(0)})`,
+          );
+        }
+
+        if (lakLegsTotal.gt(0) && foreignLakTotal.gte(owed)) {
+          throw new BadRequestException('ຍອດສະກຸນເງິນຕ່າງປະເທດຄົບຍອດແລ້ວ ບໍ່ຄວນຮັບ LAK ເພີ່ມ');
+        }
       }
 
-      if (lakLegsTotal.gt(0) && foreignLakTotal.gte(owed)) {
-        throw new BadRequestException('ຍອດສະກຸນເງິນຕ່າງປະເທດຄົບຍອດແລ້ວ ບໍ່ຄວນຮັບ LAK ເພີ່ມ');
-      }
+      // Attribute foreign-caused excess (above owed) across foreign-currency
+      // legs from last to first so an extra LAK leg can never bypass the §5.3
+      // foreign change cap; when LAK overpayment is permitted, any remaining
+      // change comes from LAK legs without a cap.
+      const foreignExcessRaw = foreignLakTotal.gt(owed) ? foreignLakTotal.minus(owed) : dec(0);
+      let remainingForeignChange = allowLakOverpay
+        ? change.lte(foreignExcessRaw)
+          ? change
+          : foreignExcessRaw
+        : change;
 
-      // Attribute change across foreign-currency legs from last to first so an
-      // extra LAK leg at the end can never bypass the §5.3 foreign change cap.
-      let remainingChange = change;
-      for (let i = resolved.length - 1; i >= 0 && remainingChange.gt(0); i--) {
+      for (let i = resolved.length - 1; i >= 0 && remainingForeignChange.gt(0); i--) {
         const leg = resolved[i]!;
         if (leg.currency === 'LAK') continue;
 
-        const legChange = remainingChange.lte(leg.amountLak) ? remainingChange : leg.amountLak;
+        const legChange = remainingForeignChange.lte(leg.amountLak)
+          ? remainingForeignChange
+          : leg.amountLak;
         const limit = CHANGE_LIMIT[leg.currency];
         if (limit && legChange.gt(limit.mul(leg.rate))) {
           throw new BadRequestException(
@@ -178,11 +194,32 @@ export class CreditService {
         }
 
         leg.changeLak = legChange;
-        remainingChange = remainingChange.minus(legChange);
+        remainingForeignChange = remainingForeignChange.minus(legChange);
       }
 
-      if (remainingChange.gt(0)) {
+      if (remainingForeignChange.gt(0)) {
         throw new BadRequestException('ເງິນທອນເກີນຂອບເຂດທີ່ກຳນົດ');
+      }
+
+      const attributedForeignChange = resolved.reduce((sum, l) => sum.plus(l.changeLak), dec(0));
+      let remainingLakChange = change.minus(attributedForeignChange);
+      if (remainingLakChange.gt(0)) {
+        if (!allowLakOverpay) {
+          throw new BadRequestException('ເງິນທອນເກີນຂອບເຂດທີ່ກຳນົດ');
+        }
+        for (let i = resolved.length - 1; i >= 0 && remainingLakChange.gt(0); i--) {
+          const leg = resolved[i]!;
+          if (leg.currency !== 'LAK') continue;
+
+          const legChange = remainingLakChange.lte(leg.amountLak)
+            ? remainingLakChange
+            : leg.amountLak;
+          leg.changeLak = legChange;
+          remainingLakChange = remainingLakChange.minus(legChange);
+        }
+        if (remainingLakChange.gt(0)) {
+          throw new BadRequestException('ເງິນທອນເກີນຂອບເຂດທີ່ກຳນົດ');
+        }
       }
     }
 
@@ -371,6 +408,8 @@ export class CreditService {
     // §5.3: the down payment received must cover the agreed down payment.
     const receipt = this.resolveReceipts(receiptInputs, context.rates, downPayment, {
       allowEmptyWhenZero: true,
+      cashIntegerOnly: true,
+      allowLakOverpay: true,
     });
     if (receipt.remainingLak.gt(0)) {
       throw new BadRequestException(
@@ -548,6 +587,8 @@ export class CreditService {
     const context = await this.pricingContext.load();
     const receipt = this.resolveReceipts(nextReceiptInputs, context.rates, nextDownPayment, {
       allowEmptyWhenZero: true,
+      cashIntegerOnly: true,
+      allowLakOverpay: true,
     });
     if (receipt.remainingLak.gt(0)) {
       throw new BadRequestException(

@@ -23,6 +23,7 @@ import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { PrismaClient, UserRole } from '@prisma/client';
 import { hash as argonHash } from '@node-rs/argon2';
+import { encryptPassword } from '../src/common/password-vault';
 
 // Same file the API and the Prisma CLI read, so this cannot end up writing to
 // a different database than the one the app serves.
@@ -161,14 +162,15 @@ async function main() {
 
   // Argon2id, the same hash the login route verifies against.
   const passwordHash = await argonHash(password);
+  const passwordEnc = encryptPassword(password);
 
   const user = await prisma.user.upsert({
     where: { username },
     // An account someone is recovering may have been deactivated or
     // soft-deleted; setting a password on one that still cannot log in would
     // look like the script had failed.
-    update: { passwordHash, role: role as UserRole, fullName, isActive: true, deletedAt: null },
-    create: { username, passwordHash, role: role as UserRole, fullName, isActive: true },
+    update: { passwordHash, passwordEnc, role: role as UserRole, fullName, isActive: true, deletedAt: null },
+    create: { username, passwordHash, passwordEnc, role: role as UserRole, fullName, isActive: true },
   });
 
   console.log('');

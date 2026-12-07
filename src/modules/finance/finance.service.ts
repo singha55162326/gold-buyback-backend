@@ -10,6 +10,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../../common/services/audit.service';
 import { HistoryRangeService } from '../../common/services/history-range.service';
 import { CodeGeneratorService } from '../../common/services/code-generator.service';
+import { normalizeStaffNameKey, resolveStaffPositions } from '../../common/services/staff-position';
 import type { HistoryRangeDto } from '../../common/dto/history-range.dto';
 import { BusinessDayService } from '../../common/services/business-day.service';
 import { ApArPostingService } from '../../common/services/apar-posting.service';
@@ -34,9 +35,8 @@ const toDec = (value: Prisma.Decimal | null | undefined) => dec(value?.toFixed()
 const CURRENCIES: Currency[] = ['LAK', 'THB', 'USD'];
 
 /**
- * ບັນຊີທີ່ລາຍງານ COH / ຄວາມຮັ່ງມີ ຊອກດ້ວຍ code (`ledger.service.ts`) —
- * ຊື່ແກ້ໄດ້ ແຕ່ລຶບ ຫຼື ປິດບໍ່ໄດ້, ບໍ່ດັ່ງນັ້ນເງິນຝາກຂອງບັນຊີນັ້ນຫຼຸດອອກຈາກ
- * ລາຍງານໄປເລີຍ ໂດຍຍອດຍັງຢູ່ໃນຖານຂໍ້ມູນ.
+ * ບັນຊີຫຼັກທີ່ລາຍງານ COH / ຄວາມຮັ່ງມີ ຊອກດ້ວຍ code (`ledger.service.ts`) —
+ * ແກ້ຊື່ ຫຼື ປິດການນຳໃຊ້ (`isActive = false`) ໄດ້, ແຕ່ຫ້າມລຶບຖາວອນ.
  */
 const SYSTEM_BANK_CODES = ['BCEL', 'LDB', 'OTHER_BANK'];
 
@@ -77,12 +77,19 @@ export class FinanceService {
     nameLo: string,
     labelLo: string,
     scope: Record<string, unknown> = { deletedAt: null },
+    excludeId?: string,
   ): Promise<void> {
+    const trimmed = nameLo.trim();
+    if (!trimmed) throw new BadRequestException(`ກະລຸນາປ້ອນຊື່${labelLo}`);
     const existing = await model.findFirst({
-      where: { nameLo: { equals: nameLo.trim(), mode: 'insensitive' }, ...scope },
+      where: {
+        ...(excludeId ? { id: { not: excludeId } } : {}),
+        nameLo: { equals: trimmed, mode: 'insensitive' },
+        ...scope,
+      },
       select: { id: true },
     });
-    if (existing) throw new ConflictException(`${labelLo} "${nameLo.trim()}" ມີຢູ່ແລ້ວ`);
+    if (existing) throw new ConflictException(`${labelLo} "${trimmed}" ມີຢູ່ແລ້ວ`);
   }
 
   async createBankAccount(dto: CreateBankAccountDto, user: AuthenticatedUser) {
@@ -107,10 +114,18 @@ export class FinanceService {
    * §3.7 — ເພີ້ມລາຍການຮັບຈ່າຍ / ຈັດການລາຍຮັບລາຍຈ່າຍ
    * ---------------------------------------------------------------- */
 
-  async listIncomeExpenseCategories(kind?: IncomeExpenseKind, withActor = false) {
+  async listIncomeExpenseCategories(
+    kind?: IncomeExpenseKind,
+    withActor = false,
+    includeInactive = false,
+  ) {
     const rows = await this.prisma.incomeExpenseCategory.findMany({
-      where: { deletedAt: null, isActive: true, ...(kind ? { kind } : {}) },
-      orderBy: [{ kind: 'asc' }, { sortOrder: 'asc' }],
+      where: {
+        deletedAt: null,
+        ...(includeInactive ? {} : { isActive: true }),
+        ...(kind ? { kind } : {}),
+      },
+      orderBy: [{ isActive: 'desc' }, { kind: 'asc' }, { sortOrder: 'asc' }],
     });
     return withActor
       ? this.audit.withCreatorsFromAudit('IncomeExpenseCategory', rows)
@@ -172,9 +187,9 @@ export class FinanceService {
     });
 
     const category = await this.prisma.incomeExpenseCategory.findFirst({
-      where: { id: dto.categoryId, deletedAt: null },
+      where: { id: dto.categoryId, deletedAt: null, isActive: true },
     });
-    if (!category) throw new NotFoundException('ບໍ່ພົບລາຍການຮັບຈ່າຍ');
+    if (!category) throw new NotFoundException('ບໍ່ພົບລາຍການຮັບຈ່າຍ ຫຼື ຖືກປິດການນຳໃຊ້');
 
     const day = await this.businessDay.current();
     const isIncome = category.kind === 'INCOME';
@@ -824,13 +839,23 @@ export class FinanceService {
       this.prisma.consignment.count({ where }),
     ]);
     // ຜູ້ບັນທຶກ — ລູກຄ້າຂໍໃຫ້ເຫັນທຸກ Module ທີ່ມີການລົງລາຍການ.
-    const withActors = await this.audit.withCreatorNames(rows);
+    const [withActors, staffPositions] = await Promise.all([
+      this.audit.withCreatorNames(rows),
+      resolveStaffPositions(this.prisma, rows.map((r) => r.staffName)),
+    ]);
 
     // Totals describe the page's range, not the page: the shop wants to know
     // what it is holding over the period, not what fits on screen.
     const held = rows.filter((r) => r.status === 'HELD');
     return {
-      ...this.range.page(withActors, total, range),
+      ...this.range.page(
+        withActors.map((row) => ({
+          ...row,
+          staffPosition: staffPositions.get(normalizeStaffNameKey(row.staffName)) ?? null,
+        })),
+        total,
+        range,
+      ),
       totals: {
         totalWeightG: held
           .reduce((sum, r) => sum.plus(toDec(r.totalWeightG)), dec(0))
@@ -845,14 +870,14 @@ export class FinanceService {
    * §9.1 — ລາຍການ AP-AR (Cash)
    * ---------------------------------------------------------------- */
 
-  async listApArCategories(side?: ApArSide, withActor = false) {
+  async listApArCategories(side?: ApArSide, withActor = false, includeInactive = false) {
     const rows = await this.prisma.apArCashCategory.findMany({
       where: {
         deletedAt: null,
-        isActive: true,
+        ...(includeInactive ? {} : { isActive: true }),
         ...(side ? { OR: [{ side }, { side: null }] } : {}),
       },
-      orderBy: { sortOrder: 'asc' },
+      orderBy: [{ isActive: 'desc' }, { sortOrder: 'asc' }],
     });
     return withActor ? this.audit.withCreatorsFromAudit('ApArCashCategory', rows) : rows;
   }
@@ -1438,30 +1463,17 @@ export class FinanceService {
 
   // --- ແກ້ໄຂ / ລຶບ ຂໍ້ມູນອ້າງອີງ (§3.7) -------------------------------------
 
-  /** ແຖວລະບົບ: ປະຕິເສດການລຶບ ແລະ ການປິດການນຳໃຊ້. */
-  private assertNotSystemBank(code: string): void {
-    if (SYSTEM_BANK_CODES.includes(code)) {
-      throw new BadRequestException(
-        `ບັນຊີທະນາຄານ "${code}" ເປັນແຖວລະບົບ — ລຶບ ຫຼື ປິດການນຳໃຊ້ບໍ່ໄດ້. ແກ້ໄດ້ແຕ່ຊື່.`,
-      );
-    }
-  }
-
   /**
    * Refuse a delete that would orphan history. Reference data is named by
    * ledger rows that must stay readable, so deleting is only for rows
    * nothing has used; anything in use is deactivated instead.
    */
-  private async assertUnused(labelLo: string, counts: Array<[string, Promise<number>]>) {
+  private async findUsedIn(counts: Array<[string, Promise<number>]>): Promise<string[]> {
     const used: string[] = [];
     for (const [what, pending] of counts) {
       if ((await pending) > 0) used.push(what);
     }
-    if (used.length > 0) {
-      throw new BadRequestException(
-        `ລຶບ${labelLo}ນີ້ບໍ່ໄດ້ — ຖືກໃຊ້ຢູ່ໃນ ${used.join(', ')}. ປິດການນຳໃຊ້ແທນ.`,
-      );
-    }
+    return used;
   }
 
   async updateBankAccount(
@@ -1471,7 +1483,9 @@ export class FinanceService {
   ) {
     const before = await this.prisma.bankAccount.findUnique({ where: { id } });
     if (!before) throw new NotFoundException('ບໍ່ພົບບັນຊີທະນາຄານ');
-    if (dto.isActive === false) this.assertNotSystemBank(before.code);
+    if (dto.nameLo !== undefined) {
+      await this.assertNameFree(this.prisma.bankAccount as never, dto.nameLo, 'ບັນຊີທະນາຄານ', {}, id);
+    }
     const after = await this.prisma.bankAccount.update({
       where: { id },
       data: {
@@ -1487,18 +1501,14 @@ export class FinanceService {
   }
 
   /**
-   * ຫ້າມລົບຖ້າມີທຸລະກຳ ຫຼື ຍອດເງິນຄ້າງ.
-   *
-   * BankAccount has no deletedAt — it is referenced by eight payment tables
-   * whose rows must keep resolving — so "ລຶບ" deactivates it. That is also
-   * the only safe reading: a bank with a balance has not stopped existing.
+   * ລຶບບັນຊີທະນາຄານ — ຖ້າຍັງບໍ່ເຄີຍໃຊ້ໃນທຸລະກຳໃດ ແລະ ບໍ່ແມ່ນບັນຊີລະບົບ ໃຫ້ລຶບ,
+   * ຖ້າຖືກໃຊ້ແລ້ວ ຫຼື ເປັນບັນຊີລະບົບ ໃຫ້ປິດການນຳໃຊ້ (`isActive = false`) ແທນເພື່ອຮັກສາປະຫວັດ.
    */
   async deleteBankAccount(id: string, user: AuthenticatedUser) {
     const before = await this.prisma.bankAccount.findUnique({ where: { id } });
     if (!before) throw new NotFoundException('ບໍ່ພົບບັນຊີທະນາຄານ');
-    this.assertNotSystemBank(before.code);
 
-    await this.assertUnused('ບັນຊີທະນາຄານ', [
+    const used = await this.findUsedIn([
       ['ທຸລະກຳ Bank', this.prisma.bankTransaction.count({ where: { bankAccountId: id } })],
       ['ຍອດ Bank', this.prisma.bankNetBalance.count({ where: { bankAccountId: id } })],
       ['Buyback', this.prisma.buybackPayment.count({ where: { bankAccountId: id } })],
@@ -1507,17 +1517,84 @@ export class FinanceService {
       ['Order', this.prisma.orderReceipt.count({ where: { bankAccountId: id } })],
       ['ລາຍຮັບລາຍຈ່າຍ', this.prisma.incomeExpenseTransaction.count({ where: { bankAccountId: id } })],
       ['Advance', this.prisma.advanceLedger.count({ where: { bankAccountId: id } })],
+      ['AP/AR (ເງິນ)', this.prisma.cashApArLedger.count({ where: { bankAccountId: id } })],
     ]);
 
-    const after = await this.prisma.bankAccount.update({
-      where: { id },
-      data: { isActive: false },
-    });
+    if (SYSTEM_BANK_CODES.includes(before.code) || used.length > 0) {
+      if (!before.isActive) {
+        return { ...before, softDeactivated: true, usedIn: used };
+      }
+      const after = await this.prisma.bankAccount.update({
+        where: { id },
+        data: { isActive: false },
+      });
+      const reason = used.length > 0 ? ` (ຖືກໃຊ້ຢູ່ໃນ ${used.join(', ')})` : '';
+      await this.audit.record({
+        actorId: user.id,
+        action: 'UPDATE',
+        entity: 'BankAccount',
+        entityId: id,
+        before,
+        after,
+        summary: `ປິດການນຳໃຊ້ບັນຊີທະນາຄານ ${before.nameLo} ແທນການລຶບ${reason}`,
+      });
+      return { ...after, softDeactivated: true, usedIn: used };
+    }
+
+    await this.prisma.bankAccount.delete({ where: { id } });
     await this.audit.record({
       actorId: user.id, action: 'DELETE', entity: 'BankAccount', entityId: id,
-      before, after, summary: `ລຶບທະນາຄານ ${before.nameLo}`,
+      before, summary: `ລຶບທະນາຄານ ${before.nameLo}`,
     });
-    return after;
+    return { ...before, softDeactivated: false };
+  }
+
+  private async softDeactivateOrDelete<T extends { id: string; nameLo: string; isActive: boolean }>(
+    opts: {
+      delegate: { update(args: { where: { id: string }; data: Record<string, unknown> }): Promise<T> };
+      entity: string;
+      labelLo: string;
+      before: T;
+      actorId: string;
+      used: string[];
+    },
+  ) {
+    const { delegate, entity, labelLo, before, actorId, used } = opts;
+
+    if (used.length > 0) {
+      if (!before.isActive) {
+        return { ...before, softDeactivated: true, usedIn: used };
+      }
+      const after = await delegate.update({
+        where: { id: before.id },
+        data: { isActive: false },
+      });
+      await this.audit.record({
+        actorId,
+        action: 'UPDATE',
+        entity,
+        entityId: before.id,
+        before,
+        after,
+        summary: `ປິດການນຳໃຊ້${labelLo} ${before.nameLo} ແທນການລຶບ (ຖືກໃຊ້ຢູ່ໃນ ${used.join(', ')})`,
+      });
+      return { ...after, softDeactivated: true, usedIn: used };
+    }
+
+    const after = await delegate.update({
+      where: { id: before.id },
+      data: { deletedAt: new Date(), isActive: false },
+    });
+    await this.audit.record({
+      actorId,
+      action: 'DELETE',
+      entity,
+      entityId: before.id,
+      before,
+      after,
+      summary: `ລຶບ${labelLo} ${before.nameLo}`,
+    });
+    return { ...after, softDeactivated: false };
   }
 
   async updateIncomeExpenseCategory(
@@ -1529,6 +1606,15 @@ export class FinanceService {
       where: { id, deletedAt: null },
     });
     if (!before) throw new NotFoundException('ບໍ່ພົບລາຍການຮັບຈ່າຍ');
+    if (dto.nameLo !== undefined) {
+      await this.assertNameFree(
+        this.prisma.incomeExpenseCategory as never,
+        dto.nameLo,
+        'ໝວດຮັບຈ່າຍ',
+        { deletedAt: null },
+        id,
+      );
+    }
     const after = await this.prisma.incomeExpenseCategory.update({
       where: { id },
       data: {
@@ -1550,22 +1636,21 @@ export class FinanceService {
     });
     if (!before) throw new NotFoundException('ບໍ່ພົບລາຍການຮັບຈ່າຍ');
 
-    await this.assertUnused('ລາຍການຮັບຈ່າຍ', [
+    const used = await this.findUsedIn([
       [
         'ລາຍຮັບລາຍຈ່າຍ',
         this.prisma.incomeExpenseTransaction.count({ where: { categoryId: id } }),
       ],
     ]);
 
-    const after = await this.prisma.incomeExpenseCategory.update({
-      where: { id },
-      data: { deletedAt: new Date(), isActive: false },
+    return this.softDeactivateOrDelete({
+      delegate: this.prisma.incomeExpenseCategory as never,
+      entity: 'IncomeExpenseCategory',
+      labelLo: 'ລາຍການຮັບຈ່າຍ',
+      before,
+      actorId: user.id,
+      used,
     });
-    await this.audit.record({
-      actorId: user.id, action: 'DELETE', entity: 'IncomeExpenseCategory', entityId: id,
-      before, after, summary: `ລຶບລາຍການຮັບຈ່າຍ ${before.nameLo}`,
-    });
-    return after;
   }
 
   async updateApArCategory(
@@ -1577,6 +1662,15 @@ export class FinanceService {
       where: { id, deletedAt: null },
     });
     if (!before) throw new NotFoundException('ບໍ່ພົບປະເພດລາຍການ AP-AR');
+    if (dto.nameLo !== undefined) {
+      await this.assertNameFree(
+        this.prisma.apArCashCategory as never,
+        dto.nameLo,
+        'ປະເພດລາຍການ AP-AR',
+        { deletedAt: null },
+        id,
+      );
+    }
     const after = await this.prisma.apArCashCategory.update({
       where: { id },
       data: {
@@ -1600,19 +1694,18 @@ export class FinanceService {
     });
     if (!before) throw new NotFoundException('ບໍ່ພົບປະເພດລາຍການ AP-AR');
 
-    await this.assertUnused('ປະເພດລາຍການ AP-AR', [
+    const used = await this.findUsedIn([
       ['AP/AR (ເງິນ)', this.prisma.cashApArLedger.count({ where: { categoryId: id } })],
     ]);
 
-    const after = await this.prisma.apArCashCategory.update({
-      where: { id },
-      data: { deletedAt: new Date(), isActive: false },
+    return this.softDeactivateOrDelete({
+      delegate: this.prisma.apArCashCategory as never,
+      entity: 'ApArCashCategory',
+      labelLo: 'ປະເພດລາຍການ AP-AR',
+      before,
+      actorId: user.id,
+      used,
     });
-    await this.audit.record({
-      actorId: user.id, action: 'DELETE', entity: 'ApArCashCategory', entityId: id,
-      before, after, summary: `ລຶບປະເພດລາຍການ AP-AR ${before.nameLo}`,
-    });
-    return after;
   }
 
 }

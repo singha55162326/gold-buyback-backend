@@ -1,6 +1,7 @@
 import { IsBoolean, IsIn, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { PartnerType } from '@prisma/client';
+import { ApprovalStatus, PartnerType } from '@prisma/client';
+import { BlankIsAbsent, SearchHistoryRangeDto } from '../../../common/dto/history-range.dto';
 
 /**
  * `code` is no longer accepted on create — it is issued by
@@ -56,6 +57,29 @@ export class UpdateGoldItemDto {
 export class UpdateCabinetDto {
   @IsOptional() @IsString() @MinLength(1) @MaxLength(80) nameLo?: string;
   @IsOptional() @IsBoolean() isActive?: boolean;
+}
+
+export class CabinetHistoryQueryDto extends SearchHistoryRangeDto {
+  @ApiPropertyOptional({ description: 'ກອງຕາມຕູ້ເຄື່ອງ' })
+  @IsOptional()
+  @BlankIsAbsent()
+  @IsString()
+  cabinetId?: string;
+
+  @ApiPropertyOptional({ enum: ['EXCHANGE', 'CREDIT', 'STOCK'], description: 'ກອງຕາມປະເພດທຸລະກຳ' })
+  @IsOptional()
+  @BlankIsAbsent()
+  @IsIn(['EXCHANGE', 'CREDIT', 'STOCK'])
+  source?: 'EXCHANGE' | 'CREDIT' | 'STOCK';
+
+  @ApiPropertyOptional({
+    enum: ['DRAFT', 'PENDING', 'APPROVED', 'REJECTED', 'COMPLETED', 'CANCELLED'],
+    description: 'ກອງຕາມສະຖານະ',
+  })
+  @IsOptional()
+  @BlankIsAbsent()
+  @IsIn(['DRAFT', 'PENDING', 'APPROVED', 'REJECTED', 'COMPLETED', 'CANCELLED'])
+  status?: ApprovalStatus;
 }
 
 export class UpdatePartnerDto {
