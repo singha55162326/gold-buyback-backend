@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import type { Currency, ApArSide, Prisma } from '@prisma/client';
 import {
   cashOnHand,
@@ -14,6 +14,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { HistoryRangeService } from '../../common/services/history-range.service';
 import type { HistoryRangeDto } from '../../common/dto/history-range.dto';
 import type { GoldApArHistoryDto } from './dto/gold-apar.dto';
+import type { WealthHistoryQueryDto } from './dto/wealth-history.dto';
 import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { BusinessDayService } from '../../common/services/business-day.service';
 import { StockLedgerService } from '../../common/services/stock-ledger.service';
@@ -477,12 +478,12 @@ export class LedgerService {
    * ---------------------------------------------------------------- */
 
   /**
-   * TOR §3.7 — Module Wealth (ຕາມສູດ Excel):
+   * TOR §3.7 — Module Wealth (Wealth_Calculation_Formula_Spec):
    *
-   *   1. ລວມຍອດເງິນສົດ + ທະນາຄານ (BCEL, LDB, ທະນາຄານອື່ນ) ຕາມແຕ່ລະສະກຸນເງິນ
-   *   2. ແປງເປັນ LAK ດ້ວຍອັດຕາແລກປ່ຽນ "ຂາຍ" (THB Sell / USD Sell)
+   *   1. ໃຊ້ຍອດ COH Cash (Cash + Bank − AP + AR − Advance) ທັງ 3 ສະກຸນເງິນ (LAK, THB, USD)
+   *   2. ແປງເປັນ LAK ດ້ວຍອັດຕາແລກປ່ຽນ "ຂາຍ" (THB Sell × COH THB, USD Sell × COH USD)
    *   3. ທຽບເງິນລວມເປັນຄຳ: ບາດ = ລວມ LAK / ລາຄາຂາຍ 1 ບາດ (ຮູບປະພັນ), ກຣາມ = ບາດ × 15
-   *   4. ບວກນ້ຳໜັກຄຳໃນສາງ (ຄຳໃໝ່ + ຄຳເກົ່າ) = Wealth ລວມທັງໝົດ (g)
+   *   4. ບວກ/ລົບ COH Gold (ຄຳໃໝ່ + ຄຳເກົ່າ − Gold AP + Gold AR) = Wealth ສຸດທິ (g)
    */
   async wealth(asOfDate?: string) {
     const cleanDate =
@@ -552,44 +553,78 @@ export class LedgerService {
       };
     });
 
-    const totalLak = dec(lakRow?.cash ?? 0).plus(dec(lakRow?.bankTotal ?? 0));
-    const totalThb = dec(thbRow?.cash ?? 0).plus(dec(thbRow?.bankTotal ?? 0));
-    const totalUsd = dec(usdRow?.cash ?? 0).plus(dec(usdRow?.bankTotal ?? 0));
+    const rawLak = dec(lakRow?.cash ?? 0).plus(dec(lakRow?.bankTotal ?? 0));
+    const rawThb = dec(thbRow?.cash ?? 0).plus(dec(thbRow?.bankTotal ?? 0));
+    const rawUsd = dec(usdRow?.cash ?? 0).plus(dec(usdRow?.bankTotal ?? 0));
+
+    const apLak = dec(lakRow?.ap ?? 0);
+    const apThb = dec(thbRow?.ap ?? 0);
+    const apUsd = dec(usdRow?.ap ?? 0);
+
+    const arLak = dec(lakRow?.ar ?? 0);
+    const arThb = dec(thbRow?.ar ?? 0);
+    const arUsd = dec(usdRow?.ar ?? 0);
+
+    const advanceLak = dec(lakRow?.advance ?? 0);
+    const advanceThb = dec(thbRow?.advance ?? 0);
+    const advanceUsd = dec(usdRow?.advance ?? 0);
+
+    const cohLak = dec(lakRow?.coh ?? 0);
+    const cohThb = dec(thbRow?.coh ?? 0);
+    const cohUsd = dec(usdRow?.coh ?? 0);
+
     const newGoldG = dec(coh.gold.newG);
     const oldGoldG = dec(coh.gold.oldG);
+    const goldApG = dec(coh.gold.apG);
+    const goldArG = dec(coh.gold.arG);
+    const cohGoldG = dec(coh.gold.cohG);
 
     const wealth = calculateWealth({
-      totalLak,
-      totalThb,
-      totalUsd,
+      totalLak: cohLak,
+      totalThb: cohThb,
+      totalUsd: cohUsd,
       thbSellRate,
       usdSellRate,
       price1Baht,
-      newGoldG,
-      oldGoldG,
+      cohGoldG,
     });
-
-    const thbInLak = totalThb.mul(thbSellRate);
-    const usdInLak = totalUsd.mul(usdSellRate);
 
     return {
       asOf: cleanDate ?? null,
-      totalLak: totalLak.toFixed(),
-      totalThb: totalThb.toFixed(),
-      totalUsd: totalUsd.toFixed(),
+      rawLak: rawLak.toFixed(),
+      rawThb: rawThb.toFixed(),
+      rawUsd: rawUsd.toFixed(),
+      apLak: apLak.toFixed(),
+      apThb: apThb.toFixed(),
+      apUsd: apUsd.toFixed(),
+      arLak: arLak.toFixed(),
+      arThb: arThb.toFixed(),
+      arUsd: arUsd.toFixed(),
+      advanceLak: advanceLak.toFixed(),
+      advanceThb: advanceThb.toFixed(),
+      advanceUsd: advanceUsd.toFixed(),
+      totalLak: cohLak.toFixed(),
+      totalThb: cohThb.toFixed(),
+      totalUsd: cohUsd.toFixed(),
+      cohLak: cohLak.toFixed(),
+      cohThb: cohThb.toFixed(),
+      cohUsd: cohUsd.toFixed(),
       thbSellRate: context.rates.thbSellRate.toFixed(),
       usdSellRate: context.rates.usdSellRate.toFixed(),
       thbBuybackRate: context.rates.thbBuybackRate.toFixed(),
       usdBuybackRate: context.rates.usdBuybackRate.toFixed(),
-      thbInLak: thbInLak.toFixed(),
-      usdInLak: usdInLak.toFixed(),
+      thbInLak: wealth.thbInLak.toFixed(),
+      usdInLak: wealth.usdInLak.toFixed(),
       price1Baht: context.snapshot.price1Baht.toFixed(),
       grandTotalLak: wealth.totalLak.toFixed(),
       cashBaht: wealth.cashBaht.toFixed(),
       cashWeightG: wealth.cashWeightG.toFixed(),
       newGoldG: newGoldG.toFixed(),
       oldGoldG: oldGoldG.toFixed(),
-      stockGoldG: wealth.stockGoldG.toFixed(),
+      goldApG: goldApG.toFixed(),
+      goldArG: goldArG.toFixed(),
+      stockGoldG: newGoldG.plus(oldGoldG).toFixed(),
+      cohGoldG: wealth.cohGoldG.toFixed(),
       weightG: wealth.weightG.toFixed(),
       baht: wealth.baht.toFixed(),
       channels,
@@ -598,23 +633,54 @@ export class LedgerService {
   }
 
   /**
-   * Wealth ລາຍວັນ — 30 ມື້ການຄ້າລ່າສຸດ (TOR §3.7 ຕາມທີ່ລູກຄ້າແຈ້ງ).
+   * Wealth ລາຍວັນ — ຍອດຄຳຕໍ່ມື້ການຄ້າ ແບ່ງໜ້າ (ຄ່າເລີ່ມຕົ້ນ 30 ມື້/ໜ້າ).
    *
    *   ຍອດຄຳຍົກມາ (g) = ຍອດຕົ້ນມື້ ຂອງ ສາງຄຳເກົ່າ + ສາງຄຳໃໝ່
    *   ຍອດຄຳສຸດທິ (g) = ຍອດທ້າຍມື້ ຂອງ ສອງສາງ
    *   ສ່ວນຕ່າງ (g)    = ຍົກມາ − ສຸດທິ
-   *
-   * ອ່ານຈາກຕາຕະລາງຍອດລາຍວັນທີ່ມີຢູ່ແລ້ວ (ຕໍ່ມື້ການຄ້າ ຕໍ່ປະເພດຄຳ / ຕໍ່ SKU)
-   * ບໍ່ແມ່ນໄລ່ຄືນຈາກ ledger ທັງໝົດ — ຕົວເລກຈຶ່ງກົງກັບທີ່ໜ້າສາງສະແດງ.
-   * ສາງຄຳໃໝ່ ເກັບຍອດຕົ້ນມື້ເປັນຈຳນວນ, ສະນັ້ນຄູນດ້ວຍນ້ຳໜັກ SKU ກ່ອນ.
    */
-  async wealthHistory(limit = 30) {
-    const days = await this.prisma.businessDay.findMany({
-      orderBy: { date: 'desc' },
-      take: Math.min(limit, 180),
-      select: { id: true, date: true },
-    });
-    if (days.length === 0) return [];
+  async wealthHistory(query: WealthHistoryQueryDto = {}) {
+    const fromDate = (query.from_date ?? query.fromDate)?.trim() || undefined;
+    const toDate = (query.to_date ?? query.toDate)?.trim() || undefined;
+    if (fromDate && toDate && fromDate > toDate) {
+      throw new BadRequestException('ຈາກວັນທີ ຕ້ອງບໍ່ຫຼັງ ຫາວັນທີ');
+    }
+
+    const page = Math.max(1, query.page ?? 1);
+    const pageSize = Math.min(200, Math.max(1, query.page_size ?? query.pageSize ?? query.limit ?? 30));
+
+    const dateFilter: Prisma.DateTimeFilter | undefined =
+      fromDate || toDate
+        ? {
+            ...(fromDate ? { gte: new Date(`${fromDate}T00:00:00.000Z`) } : {}),
+            ...(toDate ? { lte: new Date(`${toDate}T00:00:00.000Z`) } : {}),
+          }
+        : undefined;
+    const where: Prisma.BusinessDayWhereInput = dateFilter ? { date: dateFilter } : {};
+
+    const [days, total] = await Promise.all([
+      this.prisma.businessDay.findMany({
+        where,
+        orderBy: { date: 'desc' },
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+        select: { id: true, date: true },
+      }),
+      this.prisma.businessDay.count({ where }),
+    ]);
+
+    const pageCount = Math.max(1, Math.ceil(total / pageSize));
+    if (days.length === 0) {
+      return {
+        rows: [],
+        page,
+        pageSize,
+        total,
+        pageCount,
+        fromDate: fromDate ?? null,
+        toDate: toDate ?? null,
+      };
+    }
 
     const dayIds = days.map((d) => d.id);
     const [oldRows, newRows] = await Promise.all([
@@ -628,7 +694,9 @@ export class LedgerService {
       this.prisma.stockNewSkuBalance.findMany({
         where: { businessDayId: { in: dayIds } },
         select: {
-          businessDayId: true, openingQty: true, totalWeightG: true,
+          businessDayId: true,
+          openingQty: true,
+          totalWeightG: true,
           goldSku: { select: { weightG: true } },
         },
       }),
@@ -648,7 +716,7 @@ export class LedgerService {
       add(closing, row.businessDayId, dec(row.totalWeightG.toFixed()));
     }
 
-    return days.map((day) => {
+    const rows = days.map((day) => {
       const broughtForwardG = opening.get(day.id) ?? dec(0);
       const netG = closing.get(day.id) ?? dec(0);
       return {
@@ -659,5 +727,15 @@ export class LedgerService {
         differenceG: broughtForwardG.minus(netG).toFixed(),
       };
     });
+
+    return {
+      rows,
+      page,
+      pageSize,
+      total,
+      pageCount,
+      fromDate: fromDate ?? null,
+      toDate: toDate ?? null,
+    };
   }
 }

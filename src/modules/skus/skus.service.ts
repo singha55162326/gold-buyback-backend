@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { GoldCategoryCode, Prisma } from '@prisma/client';
 import { dec, GRAMS_PER_BAHT, trimTrailingZeros, type Decimal } from '@kpv/domain';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../../common/services/audit.service';
@@ -138,7 +138,11 @@ export class SkusService {
       throw new ConflictException('SKU ນ້ຳໜັກນີ້ມີຢູ່ແລ້ວ');
     }
 
+    const category: GoldCategoryCode =
+      dto.category ?? (goldItem.code === 'GOLD_BAR' ? 'BAR' : 'JEWELRY');
+
     const data = {
+      category,
       nameLo: dto.nameLo.trim(),
       bahtWeight: new Prisma.Decimal(SkusService.bahtWeight(weight).toFixed()),
       fullSkuName: SkusService.buildFullSkuName(dto.nameLo, weight),
@@ -195,7 +199,11 @@ export class SkusService {
       action: 'CREATE',
       entity: 'GoldSku',
       entityId: created.id,
-      after: { fullSkuName: created.fullSkuName, weightG: created.weightG.toFixed() },
+      after: {
+        fullSkuName: created.fullSkuName,
+        weightG: created.weightG.toFixed(),
+        category: created.category,
+      },
       summary: `ເພີ່ມ SKU ${created.fullSkuName}`,
     });
 
@@ -216,6 +224,7 @@ export class SkusService {
         weightG: new Prisma.Decimal(weight.toFixed()),
         bahtWeight: new Prisma.Decimal(SkusService.bahtWeight(weight).toFixed()),
         fullSkuName: SkusService.buildFullSkuName(nameLo, weight),
+        ...(dto.category === undefined ? {} : { category: dto.category }),
         ...(dto.isActive === undefined ? {} : { isActive: dto.isActive }),
       },
       include: { goldItem: true },
@@ -226,8 +235,16 @@ export class SkusService {
       action: 'UPDATE',
       entity: 'GoldSku',
       entityId: id,
-      before: { fullSkuName: existing.fullSkuName, weightG: existing.weightG.toFixed() },
-      after: { fullSkuName: updated.fullSkuName, weightG: updated.weightG.toFixed() },
+      before: {
+        fullSkuName: existing.fullSkuName,
+        weightG: existing.weightG.toFixed(),
+        category: existing.category,
+      },
+      after: {
+        fullSkuName: updated.fullSkuName,
+        weightG: updated.weightG.toFixed(),
+        category: updated.category,
+      },
     });
 
     return updated;

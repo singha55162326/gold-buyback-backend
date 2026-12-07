@@ -127,8 +127,17 @@ export class BuybackService {
     if (goldTypes.length !== typeIds.length) throw new NotFoundException('ບໍ່ພົບປະເພດຄຳ');
     const typeById = new Map(goldTypes.map((t) => [t.id, t]));
 
+    const itemIds = [...new Set(lines.map((l) => l.goldItemId).filter((id): id is string => Boolean(id)))];
+    const goldItems = itemIds.length
+      ? await this.prisma.goldItem.findMany({ where: { id: { in: itemIds }, deletedAt: null } })
+      : [];
+    const itemById = new Map(goldItems.map((i) => [i.id, i]));
+
     return lines.map((line, index) => {
       const goldType = typeById.get(line.goldTypeId)!;
+      if (line.goldItemId && !itemById.has(line.goldItemId)) {
+        throw new NotFoundException(`ບໍ່ພົບລາຍການສິນຄ້າ (ແຖວທີ ${index + 1})`);
+      }
       const weight = dec(line.weightG);
       if (!weight.isFinite() || weight.lte(0)) {
         throw new BadRequestException(`ນ້ຳໜັກຕ້ອງໃຫຍ່ກວ່າ 0 (ແຖວທີ ${index + 1})`);
@@ -146,6 +155,14 @@ export class BuybackService {
       }
 
       const kind = source === 'OTHER_SHOP' ? 'BOILED' : this.kindFor(goldType.code);
+      if ((kind === 'GOOD' || kind === 'HUMP') && line.goldItemId) {
+        const item = itemById.get(line.goldItemId);
+        if (item?.code === 'GOLD_BAR') {
+          throw new BadRequestException(
+            `ຄຳດີ ຫຼື ຄຳຫຍຸບ ບໍ່ສາມາດເລືອກລາຍການ "ຄຳແທ່ງ" ໄດ້ (ແຖວທີ ${index + 1})`,
+          );
+        }
+      }
 
       if (kind === 'BOILED') {
         if (!/^\d{1,15}(\.\d{1,2})?$/.test(line.weightG.trim())) {
@@ -1153,6 +1170,9 @@ export class BuybackService {
       const rawAmount = dec(line.amount);
       if (!rawAmount.isFinite() || rawAmount.lte(0)) {
         throw new BadRequestException('ຈຳນວນເງິນຕ້ອງໃຫຍ່ກວ່າ 0');
+      }
+      if (line.method === 'CASH' && !rawAmount.isInteger()) {
+        throw new BadRequestException('ຈຳນວນເງິນສົດຕ້ອງເປັນຈຳນວນເຕັມ (ບໍ່ມີທົດສະນິຍົມ)');
       }
 
       const isCashLak = line.method === 'CASH' && line.currency === 'LAK';

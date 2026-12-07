@@ -140,21 +140,35 @@ export function goldOnHand(input) {
     return { weightG, baht: weightG.div(GRAMS_PER_BAHT) };
 }
 /**
- * TOR §3.7 Module Wealth — total cash & bank holdings converted to LAK at the
- * sell rates, expressed as gold weight, then added to actual physical gold stock
- * (new gold + old gold).
+ * TOR §3.7 Module Wealth (Wealth_Calculation_Formula_Spec):
+ *
+ *   1. ແປງ COH Cash (LAK, THB, USD) ເປັນ LAK ດ້ວຍອັດຕາແລກປ່ຽນຂາຍ (×)
+ *   2. ແປງ LAK ລວມເປັນບາດຄຳ ແລະ ກຣາມ (× 15) ຕາມລາຄາຂາຍຄຳຮູບປະພັນ 1 ບາດ
+ *   3. ບວກ/ລົບ COH Gold (g) ເພື່ອໄດ້ Wealth ສຸດທິເປັນກຣາມ
  */
 export function calculateWealth(input) {
-    const totalLak = dec(input.totalLak)
-        .plus(dec(input.totalThb).mul(dec(input.thbSellRate)))
-        .plus(dec(input.totalUsd).mul(dec(input.usdSellRate)));
+    const thbInLak = dec(input.totalThb).mul(dec(input.thbSellRate));
+    const usdInLak = dec(input.totalUsd).mul(dec(input.usdSellRate));
+    const totalLak = dec(input.totalLak).plus(thbInLak).plus(usdInLak);
     const price1Baht = dec(input.price1Baht);
-    const cashBaht = price1Baht.isZero() ? dec(0) : totalLak.div(price1Baht);
+    const cashBaht = price1Baht.lte(0) ? dec(0) : totalLak.div(price1Baht);
     const cashWeightG = cashBaht.mul(GRAMS_PER_BAHT);
-    const stockGoldG = dec(input.newGoldG ?? 0).plus(dec(input.oldGoldG ?? 0));
-    const weightG = cashWeightG.plus(stockGoldG);
+    const cohGoldG = input.cohGoldG !== undefined
+        ? dec(input.cohGoldG)
+        : dec(input.newGoldG ?? 0).plus(dec(input.oldGoldG ?? 0));
+    const weightG = cashWeightG.plus(cohGoldG);
     const baht = weightG.div(GRAMS_PER_BAHT);
-    return { totalLak, cashBaht, cashWeightG, stockGoldG, weightG, baht };
+    return {
+        thbInLak,
+        usdInLak,
+        totalLak,
+        cashBaht,
+        cashWeightG,
+        cohGoldG,
+        stockGoldG: cohGoldG,
+        weightG,
+        baht,
+    };
 }
 /**
  * TOR §4.3 averages.

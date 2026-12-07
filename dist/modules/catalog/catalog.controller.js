@@ -29,8 +29,8 @@ let CatalogController = class CatalogController {
         this.catalog = catalog;
         this.range = range;
     }
-    goldTypes(stockOnly, withActor) {
-        return this.catalog.listGoldTypes(stockOnly === 'true', withActor === 'true');
+    goldTypes(stockOnly, withActor, includeInactive) {
+        return this.catalog.listGoldTypes(stockOnly === 'true', withActor === 'true', includeInactive === 'true');
     }
     createGoldType(dto, user) {
         return this.catalog.createGoldType(dto, user.id);
@@ -41,8 +41,8 @@ let CatalogController = class CatalogController {
     deleteGoldType(id, user) {
         return this.catalog.deleteGoldType(id, user.id);
     }
-    goldItems(withActor) {
-        return this.catalog.listGoldItems(withActor === 'true');
+    goldItems(withActor, includeInactive) {
+        return this.catalog.listGoldItems(withActor === 'true', includeInactive === 'true');
     }
     createGoldItem(dto, user) {
         return this.catalog.createGoldItem(dto, user.id);
@@ -53,8 +53,19 @@ let CatalogController = class CatalogController {
     deleteGoldItem(id, user) {
         return this.catalog.deleteGoldItem(id, user.id);
     }
-    cabinets(withActor) {
-        return this.catalog.listCabinets(withActor === 'true');
+    cabinets(withActor, includeInactive) {
+        return this.catalog.listCabinets(withActor === 'true', includeInactive === 'true');
+    }
+    cabinetHistory(query, user) {
+        const asked = query.from_date ?? query.fromDate ?? query.to_date ?? query.toDate;
+        const range = asked ? history_range_service_1.HistoryRangeService.window(this.range.resolve(query, user)) : undefined;
+        return this.catalog.cabinetHistory({
+            cabinetId: query.cabinetId,
+            source: query.source,
+            status: query.status,
+            search: query.search,
+            range,
+        });
     }
     // ບໍ່ສົ່ງວັນທີມາ = ເຫັນຄຳທັງໝົດໃນຕູ້ (ຕູ້ເປັນຍອດຄົງຄ້າງ ບໍ່ແມ່ນປະຫວັດ);
     // ສົ່ງ from_date / to_date ມາ = ເບິ່ງສະເພາະຄຳທີ່ເຂົ້າຕູ້ໃນຊ່ວງນັ້ນ.
@@ -87,8 +98,8 @@ let CatalogController = class CatalogController {
     deletePartner(id, user) {
         return this.catalog.deletePartner(id, user.id);
     }
-    bankAccounts(withActor) {
-        return this.catalog.listBankAccounts(withActor === 'true');
+    bankAccounts(withActor, includeInactive) {
+        return this.catalog.listBankAccounts(withActor === 'true', includeInactive === 'true');
     }
     branches(withActor, includeInactive) {
         return this.catalog.listBranches(withActor === 'true', includeInactive === 'true');
@@ -119,12 +130,14 @@ exports.CatalogController = CatalogController;
 __decorate([
     openapi.ApiQuery({ name: "stockOnly", required: false }),
     openapi.ApiQuery({ name: "withActor", required: false }),
+    openapi.ApiQuery({ name: "includeInactive", required: false }),
     (0, common_1.Get)('gold-types'),
     openapi.ApiResponse({ status: 200, type: Object }),
     __param(0, (0, common_1.Query)('stockOnly')),
     __param(1, (0, common_1.Query)('withActor')),
+    __param(2, (0, common_1.Query)('includeInactive')),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String, String]),
+    __metadata("design:paramtypes", [String, String, String]),
     __metadata("design:returntype", void 0)
 ], CatalogController.prototype, "goldTypes", null);
 __decorate([
@@ -151,7 +164,7 @@ __decorate([
 __decorate([
     (0, roles_decorator_1.Roles)('ADMIN', 'MANAGER'),
     (0, common_1.Delete)('gold-types/:id'),
-    openapi.ApiResponse({ status: 200 }),
+    openapi.ApiResponse({ status: 200, type: Object }),
     __param(0, (0, common_1.Param)('id')),
     __param(1, (0, current_user_decorator_1.CurrentUser)()),
     __metadata("design:type", Function),
@@ -160,11 +173,13 @@ __decorate([
 ], CatalogController.prototype, "deleteGoldType", null);
 __decorate([
     openapi.ApiQuery({ name: "withActor", required: false }),
+    openapi.ApiQuery({ name: "includeInactive", required: false }),
     (0, common_1.Get)('gold-items'),
     openapi.ApiResponse({ status: 200, type: Object }),
     __param(0, (0, common_1.Query)('withActor')),
+    __param(1, (0, common_1.Query)('includeInactive')),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String]),
+    __metadata("design:paramtypes", [String, String]),
     __metadata("design:returntype", void 0)
 ], CatalogController.prototype, "goldItems", null);
 __decorate([
@@ -191,7 +206,7 @@ __decorate([
 __decorate([
     (0, roles_decorator_1.Roles)('ADMIN', 'MANAGER'),
     (0, common_1.Delete)('gold-items/:id'),
-    openapi.ApiResponse({ status: 200 }),
+    openapi.ApiResponse({ status: 200, type: Object }),
     __param(0, (0, common_1.Param)('id')),
     __param(1, (0, current_user_decorator_1.CurrentUser)()),
     __metadata("design:type", Function),
@@ -200,13 +215,24 @@ __decorate([
 ], CatalogController.prototype, "deleteGoldItem", null);
 __decorate([
     openapi.ApiQuery({ name: "withActor", required: false }),
+    openapi.ApiQuery({ name: "includeInactive", required: false }),
     (0, common_1.Get)('cabinets'),
     openapi.ApiResponse({ status: 200, type: Object }),
     __param(0, (0, common_1.Query)('withActor')),
+    __param(1, (0, common_1.Query)('includeInactive')),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String]),
+    __metadata("design:paramtypes", [String, String]),
     __metadata("design:returntype", void 0)
 ], CatalogController.prototype, "cabinets", null);
+__decorate([
+    (0, common_1.Get)('cabinets/history'),
+    openapi.ApiResponse({ status: 200 }),
+    __param(0, (0, common_1.Query)()),
+    __param(1, (0, current_user_decorator_1.CurrentUser)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [catalog_dto_1.CabinetHistoryQueryDto, Object]),
+    __metadata("design:returntype", void 0)
+], CatalogController.prototype, "cabinetHistory", null);
 __decorate([
     (0, common_1.Get)('cabinets/:id'),
     openapi.ApiResponse({ status: 200 }),
@@ -241,7 +267,7 @@ __decorate([
 __decorate([
     (0, roles_decorator_1.Roles)('ADMIN', 'MANAGER'),
     (0, common_1.Delete)('cabinets/:id'),
-    openapi.ApiResponse({ status: 200 }),
+    openapi.ApiResponse({ status: 200, type: Object }),
     __param(0, (0, common_1.Param)('id')),
     __param(1, (0, current_user_decorator_1.CurrentUser)()),
     __metadata("design:type", Function),
@@ -294,11 +320,13 @@ __decorate([
 ], CatalogController.prototype, "deletePartner", null);
 __decorate([
     openapi.ApiQuery({ name: "withActor", required: false }),
+    openapi.ApiQuery({ name: "includeInactive", required: false }),
     (0, common_1.Get)('bank-accounts'),
     openapi.ApiResponse({ status: 200, type: Object }),
     __param(0, (0, common_1.Query)('withActor')),
+    __param(1, (0, common_1.Query)('includeInactive')),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String]),
+    __metadata("design:paramtypes", [String, String]),
     __metadata("design:returntype", void 0)
 ], CatalogController.prototype, "bankAccounts", null);
 __decorate([

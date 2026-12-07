@@ -4,7 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { PartnerType } from '@prisma/client';
+import { ApprovalStatus, PartnerType } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../../common/services/audit.service';
 import { CodeGeneratorService } from '../../common/services/code-generator.service';
@@ -44,14 +44,19 @@ export class CatalogService {
    * used yet. Anything already in use is deactivated instead, which keeps it
    * out of the pickers without breaking the rows that name it.
    */
-  private async assertUnused(
-    labelLo: string,
-    counts: Array<[string, Promise<number>]>,
-  ): Promise<void> {
+  private async findUsedIn(counts: Array<[string, Promise<number>]>): Promise<string[]> {
     const used: string[] = [];
     for (const [what, pending] of counts) {
       if ((await pending) > 0) used.push(what);
     }
+    return used;
+  }
+
+  private async assertUnused(
+    labelLo: string,
+    counts: Array<[string, Promise<number>]>,
+  ): Promise<void> {
+    const used = await this.findUsedIn(counts);
     if (used.length > 0) {
       throw new BadRequestException(
         `ລຶບ${labelLo}ນີ້ບໍ່ໄດ້ — ຖືກໃຊ້ຢູ່ໃນ ${used.join(', ')}. ປິດການນຳໃຊ້ແທນ.`,
@@ -87,12 +92,19 @@ export class CatalogService {
     model: { findFirst(args: unknown): Promise<unknown> },
     nameLo: string,
     labelLo: string,
+    excludeId?: string,
   ): Promise<void> {
+    const trimmed = nameLo.trim();
+    if (!trimmed) throw new BadRequestException(`ກະລຸນາປ້ອນຊື່${labelLo}`);
     const existing = await model.findFirst({
-      where: { nameLo: { equals: nameLo.trim(), mode: 'insensitive' }, deletedAt: null },
+      where: {
+        ...(excludeId ? { id: { not: excludeId } } : {}),
+        nameLo: { equals: trimmed, mode: 'insensitive' },
+        deletedAt: null,
+      },
       select: { id: true },
     });
-    if (existing) throw new ConflictException(`${labelLo} "${nameLo.trim()}" ມີຢູ່ແລ້ວ`);
+    if (existing) throw new ConflictException(`${labelLo} "${trimmed}" ມີຢູ່ແລ້ວ`);
   }
 
   // --- ປະເພດຄຳ -------------------------------------------------------------
@@ -101,10 +113,14 @@ export class CatalogService {
    * `withActor` ແປະຊື່ຜູ້ບັນທຶກໃສ່ແຕ່ລະແຖວ — ເປີດໃຊ້ແຕ່ໜ້າ Admin ທີ່ສະແດງ
    * ຕາຕະລາງ, ບໍ່ແມ່ນ dropdown ທົ່ວລະບົບ ເພື່ອບໍ່ໃຫ້ມີ query ເພີ່ມທຸກບ່ອນ.
    */
-  async listGoldTypes(stockOnly = false, withActor = false) {
+  async listGoldTypes(stockOnly = false, withActor = false, includeInactive = false) {
     const rows = await this.prisma.goldType.findMany({
-      where: { deletedAt: null, isActive: true, ...(stockOnly ? { isStockType: true } : {}) },
-      orderBy: { sortOrder: 'asc' },
+      where: {
+        deletedAt: null,
+        ...(includeInactive ? {} : { isActive: true }),
+        ...(stockOnly ? { isStockType: true } : {}),
+      },
+      orderBy: [{ isActive: 'desc' }, { sortOrder: 'asc' }],
     });
     return withActor ? this.audit.withCreatorsFromAudit('GoldType', rows) : rows;
   }
@@ -130,10 +146,13 @@ export class CatalogService {
 
   // --- ລາຍການຄຳ -----------------------------------------------------------
 
-  async listGoldItems(withActor = false) {
+  async listGoldItems(withActor = false, includeInactive = false) {
     const rows = await this.prisma.goldItem.findMany({
-      where: { deletedAt: null, isActive: true },
-      orderBy: { sortOrder: 'asc' },
+      where: {
+        deletedAt: null,
+        ...(includeInactive ? {} : { isActive: true }),
+      },
+      orderBy: [{ isActive: 'desc' }, { sortOrder: 'asc' }],
     });
     return withActor ? this.audit.withCreatorsFromAudit('GoldItem', rows) : rows;
   }
@@ -158,10 +177,13 @@ export class CatalogService {
 
   // --- ຕູ້ເຄື່ອງ -------------------------------------------------------------
 
-  async listCabinets(withActor = false) {
+  async listCabinets(withActor = false, includeInactive = false) {
     const rows = await this.prisma.cabinet.findMany({
-      where: { deletedAt: null, isActive: true },
-      orderBy: { code: 'asc' },
+      where: {
+        deletedAt: null,
+        ...(includeInactive ? {} : { isActive: true }),
+      },
+      orderBy: [{ isActive: 'desc' }, { code: 'asc' }],
     });
     return withActor ? this.audit.withCreatorsFromAudit('Cabinet', rows) : rows;
   }
@@ -209,6 +231,250 @@ export class CatalogService {
     );
 
     return { cabinet, lines, totalWeightG: totalWeightG.toFixed(4) };
+  }
+
+  /**
+   * ປະຫວັດລາຍການທັງໝົດຂອງທຸກຕູ້ເຄື່ອງ (ປ່ຽນເປັນເງິນ, ສິນເຊື່ອ, ສາງຄຳ)
+   * ພ້ອມຕົວກອງຕາມຕູ້, ປະເພດທຸລະກຳ, ສະຖານະ, ຊ່ວງວັນທີ ແລະ ຄຳຄົ້ນຫາ.
+   */
+  async cabinetHistory(opts: {
+    cabinetId?: string;
+    source?: 'EXCHANGE' | 'CREDIT' | 'STOCK';
+    status?: ApprovalStatus;
+    search?: string;
+    range?: { gte: Date; lt: Date };
+  }) {
+    const { cabinetId, source, status, search, range } = opts;
+    const cabinetFilter = cabinetId ? cabinetId : { not: null };
+    const cabinetSelect = { id: true, code: true, nameLo: true, isActive: true } as const;
+
+    const wantExchange = !source || source === 'EXCHANGE';
+    const wantCredit = !source || source === 'CREDIT';
+    const wantStock = !source || source === 'STOCK';
+
+    const [exchangeLines, creditLines, legacyCredits, stockMovements] = await Promise.all([
+      wantExchange
+        ? this.prisma.exchangeNewLine.findMany({
+            where: {
+              cabinetId: cabinetFilter,
+              cabinet: { deletedAt: null },
+              exchange: {
+                deletedAt: null,
+                ...(status ? { status } : {}),
+                ...(range ? { createdAt: range } : {}),
+              },
+            },
+            include: {
+              cabinet: { select: cabinetSelect },
+              goldSku: { select: { fullSkuName: true } },
+              exchange: {
+                select: {
+                  id: true,
+                  code: true,
+                  txnType: true,
+                  status: true,
+                  createdAt: true,
+                  customer: { select: { phone: true, nameLo: true } },
+                },
+              },
+            },
+            orderBy: { exchange: { createdAt: 'desc' } },
+            take: 1000,
+          })
+        : Promise.resolve([]),
+      wantCredit
+        ? this.prisma.creditLine.findMany({
+            where: {
+              cabinetId: cabinetFilter,
+              cabinet: { deletedAt: null },
+              credit: {
+                deletedAt: null,
+                ...(status ? { status } : {}),
+                ...(range ? { createdAt: range } : {}),
+              },
+            },
+            include: {
+              cabinet: { select: cabinetSelect },
+              goldItem: { select: { nameLo: true } },
+              credit: {
+                select: {
+                  id: true,
+                  code: true,
+                  status: true,
+                  createdAt: true,
+                  customer: { select: { phone: true, nameLo: true } },
+                },
+              },
+            },
+            orderBy: { credit: { createdAt: 'desc' } },
+            take: 1000,
+          })
+        : Promise.resolve([]),
+      wantCredit
+        ? this.prisma.goldCredit.findMany({
+            where: {
+              cabinetId: cabinetFilter,
+              cabinet: { deletedAt: null },
+              deletedAt: null,
+              lines: { none: {} },
+              ...(status ? { status } : {}),
+              ...(range ? { createdAt: range } : {}),
+            },
+            include: {
+              cabinet: { select: cabinetSelect },
+              goldItem: { select: { nameLo: true } },
+              customer: { select: { phone: true, nameLo: true } },
+            },
+            orderBy: { createdAt: 'desc' },
+            take: 500,
+          })
+        : Promise.resolve([]),
+      wantStock
+        ? this.prisma.stockMovement.findMany({
+            where: {
+              cabinetId: cabinetFilter,
+              cabinet: { deletedAt: null },
+              deletedAt: null,
+              ...(status ? { status } : {}),
+              ...(range ? { createdAt: range } : {}),
+            },
+            include: {
+              cabinet: { select: cabinetSelect },
+              lines: {
+                include: {
+                  goldSku: { select: { fullSkuName: true } },
+                  goldItem: { select: { nameLo: true } },
+                  goldType: { select: { nameLo: true } },
+                },
+              },
+            },
+            orderBy: { createdAt: 'desc' },
+            take: 500,
+          })
+        : Promise.resolve([]),
+    ]);
+
+    type HistoryRow = {
+      id: string;
+      source: 'EXCHANGE' | 'CREDIT' | 'STOCK';
+      sourceLabelLo: string;
+      docCode: string;
+      status: ApprovalStatus;
+      createdAt: Date;
+      cabinet: { id: string; code: string; nameLo: string; isActive: boolean };
+      itemName: string;
+      unitWeightG: string;
+      quantity: number;
+      totalWeightG: string;
+      customerPhone: string | null;
+      customerName: string | null;
+    };
+
+    const rows: HistoryRow[] = [];
+
+    for (const l of exchangeLines) {
+      if (!l.cabinet) continue;
+      rows.push({
+        id: `ex-${l.id}`,
+        source: 'EXCHANGE',
+        sourceLabelLo: l.exchange.txnType === 'FREE_EXCHANGE' ? 'ປ່ຽນຟຣີ' : 'ປ່ຽນເປັນເງິນ',
+        docCode: l.exchange.code,
+        status: l.exchange.status,
+        createdAt: l.exchange.createdAt,
+        cabinet: l.cabinet,
+        itemName: l.goldSku.fullSkuName,
+        unitWeightG: l.weightG.toFixed(4),
+        quantity: l.quantity,
+        totalWeightG: (Number(l.weightG) * l.quantity).toFixed(4),
+        customerPhone: l.exchange.customer?.phone ?? null,
+        customerName: l.exchange.customer?.nameLo ?? null,
+      });
+    }
+
+    for (const l of creditLines) {
+      if (!l.cabinet) continue;
+      rows.push({
+        id: `cr-${l.id}`,
+        source: 'CREDIT',
+        sourceLabelLo: 'ສິນເຊື່ອ',
+        docCode: l.credit.code,
+        status: l.credit.status,
+        createdAt: l.credit.createdAt,
+        cabinet: l.cabinet,
+        itemName: l.goldItem.nameLo,
+        unitWeightG: l.weightG.toFixed(4),
+        quantity: l.quantity,
+        totalWeightG: (Number(l.weightG) * l.quantity).toFixed(4),
+        customerPhone: l.credit.customer?.phone ?? null,
+        customerName: l.credit.customer?.nameLo ?? null,
+      });
+    }
+
+    for (const c of legacyCredits) {
+      if (!c.cabinet) continue;
+      rows.push({
+        id: `crh-${c.id}`,
+        source: 'CREDIT',
+        sourceLabelLo: 'ສິນເຊື່ອ',
+        docCode: c.code,
+        status: c.status,
+        createdAt: c.createdAt,
+        cabinet: c.cabinet,
+        itemName: c.goldItem.nameLo,
+        unitWeightG: c.weightG.toFixed(4),
+        quantity: c.quantity,
+        totalWeightG: (Number(c.weightG) * c.quantity).toFixed(4),
+        customerPhone: c.customer?.phone ?? null,
+        customerName: c.customer?.nameLo ?? null,
+      });
+    }
+
+    for (const m of stockMovements) {
+      if (!m.cabinet) continue;
+      const lineNames = m.lines
+        .map((l) => l.goldSku?.fullSkuName ?? l.goldItem?.nameLo ?? l.goldType?.nameLo)
+        .filter((v): v is string => Boolean(v));
+      rows.push({
+        id: `sm-${m.id}`,
+        source: 'STOCK',
+        sourceLabelLo: m.type === 'IN' ? 'ສາງ (IN)' : m.type === 'OUT' ? 'ສາງ (OUT)' : 'ສາງ (ໂອນ)',
+        docCode: m.code,
+        status: m.status,
+        createdAt: m.createdAt,
+        cabinet: m.cabinet,
+        itemName: lineNames.length > 0 ? lineNames.join(', ') : 'ລາຍການສາງ',
+        unitWeightG: m.totalGoldG.toFixed(4),
+        quantity: m.totalQuantity,
+        totalWeightG: m.totalGoldG.toFixed(4),
+        customerPhone: null,
+        customerName: null,
+      });
+    }
+
+    const q = search?.trim().toLowerCase();
+    const filtered = q
+      ? rows.filter(
+          (r) =>
+            r.docCode.toLowerCase().includes(q) ||
+            r.itemName.toLowerCase().includes(q) ||
+            r.cabinet.nameLo.toLowerCase().includes(q) ||
+            r.cabinet.code.toLowerCase().includes(q) ||
+            (r.customerPhone ?? '').toLowerCase().includes(q) ||
+            (r.customerName ?? '').toLowerCase().includes(q),
+        )
+      : rows;
+
+    filtered.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+
+    const totalWeightG = filtered.reduce((sum, r) => sum + Number(r.totalWeightG), 0);
+    const totalQuantity = filtered.reduce((sum, r) => sum + r.quantity, 0);
+
+    return {
+      rows: filtered,
+      total: filtered.length,
+      totalWeightG: totalWeightG.toFixed(4),
+      totalQuantity,
+    };
   }
 
   // --- ແຫຼ່ງຮັບເຂົ້າ / ແຫຼ່ງສົ່ງອອກ -------------------------------------------
@@ -259,10 +525,10 @@ export class CatalogService {
 
   // --- ທະນາຄານ -------------------------------------------------------------
 
-  async listBankAccounts(withActor = false) {
+  async listBankAccounts(withActor = false, includeInactive = false) {
     const rows = await this.prisma.bankAccount.findMany({
-      where: { isActive: true },
-      orderBy: { sortOrder: 'asc' },
+      where: includeInactive ? {} : { isActive: true },
+      orderBy: [{ isActive: 'desc' }, { sortOrder: 'asc' }],
     });
     return withActor ? this.audit.withCreatorsFromAudit('BankAccount', rows) : rows;
   }
@@ -507,6 +773,56 @@ export class CatalogService {
 
   // --- ແກ້ໄຂ / ລຶບ ----------------------------------------------------------
 
+  private async softDeactivateOrDelete<T extends { id: string; nameLo: string; isActive: boolean }>(
+    opts: {
+      delegate: { update(args: { where: { id: string }; data: Record<string, unknown> }): Promise<T> };
+      entity: string;
+      labelLo: string;
+      before: T;
+      actorId: string;
+      used: string[];
+      forceSoftDeactivate?: boolean;
+    },
+  ) {
+    const { delegate, entity, labelLo, before, actorId, used, forceSoftDeactivate } = opts;
+
+    if (forceSoftDeactivate || used.length > 0) {
+      if (!before.isActive) {
+        return { ...before, softDeactivated: true, usedIn: used };
+      }
+      const after = await delegate.update({
+        where: { id: before.id },
+        data: { isActive: false },
+      });
+      const reason = used.length > 0 ? ` (ຖືກໃຊ້ຢູ່ໃນ ${used.join(', ')})` : '';
+      await this.audit.record({
+        actorId,
+        action: 'UPDATE',
+        entity,
+        entityId: before.id,
+        before,
+        after,
+        summary: `ປິດການນຳໃຊ້${labelLo} ${before.nameLo} ແທນການລຶບ${reason}`,
+      });
+      return { ...after, softDeactivated: true, usedIn: used };
+    }
+
+    const after = await delegate.update({
+      where: { id: before.id },
+      data: { deletedAt: new Date(), isActive: false },
+    });
+    await this.audit.record({
+      actorId,
+      action: 'DELETE',
+      entity,
+      entityId: before.id,
+      before,
+      after,
+      summary: `ລຶບ${labelLo} ${before.nameLo}`,
+    });
+    return { ...after, softDeactivated: false };
+  }
+
   async updateGoldType(
     id: string,
     data: { nameLo?: string; isStockType?: boolean; isActive?: boolean },
@@ -514,8 +830,8 @@ export class CatalogService {
   ) {
     const before = await this.prisma.goldType.findFirst({ where: { id, deletedAt: null } });
     if (!before) throw new NotFoundException('ບໍ່ພົບປະເພດຄຳ');
-    if (data.isActive === false) {
-      this.assertNotSystemRow('ປະເພດຄຳ', before.code, SYSTEM_GOLD_TYPE_CODES);
+    if (data.nameLo !== undefined) {
+      await this.assertNameFree(this.prisma.goldType as never, data.nameLo, 'ປະເພດຄຳ', id);
     }
     const after = await this.prisma.goldType.update({
       where: { id },
@@ -535,37 +851,41 @@ export class CatalogService {
   async deleteGoldType(id: string, actorId: string) {
     const before = await this.prisma.goldType.findFirst({ where: { id, deletedAt: null } });
     if (!before) throw new NotFoundException('ບໍ່ພົບປະເພດຄຳ');
-    this.assertNotSystemRow('ປະເພດຄຳ', before.code, SYSTEM_GOLD_TYPE_CODES);
 
     /*
      * ແຖວບິນ (`BuybackLine`) ແລະ ຍອດລາຍມື້ (`StockOldTypeBalance`) ຕ້ອງນັບນຳ:
      * ບິນໜຶ່ງມີຫຼາຍແຖວຕ່າງປະເພດຄຳກັນໄດ້, ສະນັ້ນຫົວບິນຢ່າງດຽວບໍ່ພໍ — ປະເພດຄຳ
      * ທີ່ປາກົດແຕ່ໃນແຖວທີ 2 ຈະຜ່ານການກວດແລ້ວປະໃຫ້ແຖວນັ້ນຊີ້ແຖວທີ່ຖືກລຶບ.
+     * ຖ້າມີການນຳໃຊ້ແລ້ວ ຫຼື ເປັນແຖວລະບົບ ໃຫ້ປິດການນຳໃຊ້ (isActive = false) ແທນການລຶບ.
      */
-    await this.assertUnused('ປະເພດຄຳ', [
+    const used = await this.findUsedIn([
       ['Buyback', this.prisma.buyback.count({ where: { goldTypeId: id } })],
       ['ແຖວບິນ Buyback', this.prisma.buybackLine.count({ where: { goldTypeId: id } })],
       ['ລາຍການປ່ຽນ', this.prisma.exchangeOldLine.count({ where: { goldTypeId: id } })],
       ['Stock (OLD)', this.prisma.stockOldLedger.count({ where: { goldTypeId: id } })],
       ['ຍອດ Stock (OLD)', this.prisma.stockOldTypeBalance.count({ where: { goldTypeId: id } })],
       ['ມອບຄຳ', this.prisma.goldHandover.count({ where: { goldTypeId: id } })],
+      ['ໂອນປ່ຽນປະເພດຄຳ', this.prisma.oldGoldTransfer.count({ where: { OR: [{ fromGoldTypeId: id }, { toGoldTypeId: id }] } })],
       ['ລາຍການເຄື່ອນໄຫວສາງ', this.prisma.stockMovementLine.count({ where: { goldTypeId: id } })],
     ]);
 
-    const after = await this.prisma.goldType.update({
-      where: { id },
-      data: { deletedAt: new Date(), isActive: false },
+    return this.softDeactivateOrDelete({
+      delegate: this.prisma.goldType as never,
+      entity: 'GoldType',
+      labelLo: 'ປະເພດຄຳ',
+      before,
+      actorId,
+      used,
+      forceSoftDeactivate: SYSTEM_GOLD_TYPE_CODES.includes(before.code),
     });
-    await this.audit.record({
-      actorId, action: 'DELETE', entity: 'GoldType', entityId: id,
-      before, after, summary: `ລຶບປະເພດຄຳ ${before.nameLo}`,
-    });
-    return after;
   }
 
   async updateGoldItem(id: string, data: { nameLo?: string; isActive?: boolean }, actorId: string) {
     const before = await this.prisma.goldItem.findFirst({ where: { id, deletedAt: null } });
     if (!before) throw new NotFoundException('ບໍ່ພົບລາຍການຄຳ');
+    if (data.nameLo !== undefined) {
+      await this.assertNameFree(this.prisma.goldItem as never, data.nameLo, 'ລາຍການຄຳ', id);
+    }
     const after = await this.prisma.goldItem.update({
       where: { id },
       data: {
@@ -584,29 +904,34 @@ export class CatalogService {
     const before = await this.prisma.goldItem.findFirst({ where: { id, deletedAt: null } });
     if (!before) throw new NotFoundException('ບໍ່ພົບລາຍການຄຳ');
 
-    await this.assertUnused('ລາຍການຄຳ', [
+    const used = await this.findUsedIn([
       ['SKU', this.prisma.goldSku.count({ where: { goldItemId: id, deletedAt: null } })],
       ['Buyback', this.prisma.buyback.count({ where: { goldItemId: id } })],
+      ['ແຖວບິນ Buyback', this.prisma.buybackLine.count({ where: { goldItemId: id } })],
       ['ລາຍການປ່ຽນ', this.prisma.exchangeOldLine.count({ where: { goldItemId: id } })],
       ['ສິນເຊື່ອ', this.prisma.goldCredit.count({ where: { goldItemId: id } })],
       ['ແຖວສິນເຊື່ອ', this.prisma.creditLine.count({ where: { goldItemId: id } })],
       ['Order', this.prisma.order.count({ where: { goldItemId: id } })],
+      ['ແຖວ Order', this.prisma.orderLine.count({ where: { goldItemId: id } })],
+      ['ລາຍການເຄື່ອນໄຫວສາງ', this.prisma.stockMovementLine.count({ where: { goldItemId: id } })],
     ]);
 
-    const after = await this.prisma.goldItem.update({
-      where: { id },
-      data: { deletedAt: new Date(), isActive: false },
+    return this.softDeactivateOrDelete({
+      delegate: this.prisma.goldItem as never,
+      entity: 'GoldItem',
+      labelLo: 'ລາຍການຄຳ',
+      before,
+      actorId,
+      used,
     });
-    await this.audit.record({
-      actorId, action: 'DELETE', entity: 'GoldItem', entityId: id,
-      before, after, summary: `ລຶບລາຍການຄຳ ${before.nameLo}`,
-    });
-    return after;
   }
 
   async updateCabinet(id: string, data: { nameLo?: string; isActive?: boolean }, actorId: string) {
     const before = await this.prisma.cabinet.findFirst({ where: { id, deletedAt: null } });
     if (!before) throw new NotFoundException('ບໍ່ພົບຕູ້ເຄື່ອງ');
+    if (data.nameLo !== undefined) {
+      await this.assertNameFree(this.prisma.cabinet as never, data.nameLo, 'ຕູ້ເຄື່ອງ', id);
+    }
     const after = await this.prisma.cabinet.update({
       where: { id },
       data: {
@@ -621,33 +946,29 @@ export class CatalogService {
     return after;
   }
 
-  /** ຫ້າມລົບຕູ້ທີ່ຍັງມີສິນຄ້າ. */
+  /**
+   * ລຶບຕູ້ເຄື່ອງ — ຖ້າຍັງບໍ່ເຄີຍໃຊ້ໃນທຸລະກຳໃດໃຫ້ລຶບ (deletedAt),
+   * ຖ້າຖືກໃຊ້ແລ້ວໃຫ້ປິດການນຳໃຊ້ (isActive = false) ແທນເພື່ອຮັກສາປະຫວັດ.
+   */
   async deleteCabinet(id: string, actorId: string) {
     const before = await this.prisma.cabinet.findFirst({ where: { id, deletedAt: null } });
     if (!before) throw new NotFoundException('ບໍ່ພົບຕູ້ເຄື່ອງ');
 
-    const contents = await this.cabinetContents(id);
-    if (Number(contents.totalWeightG) > 0) {
-      throw new BadRequestException(
-        `ລຶບຕູ້ນີ້ບໍ່ໄດ້ — ຍັງມີຄຳຢູ່ ${contents.totalWeightG} g. ຍ້າຍຄຳອອກກ່ອນ.`,
-      );
-    }
-
-    await this.assertUnused('ຕູ້ເຄື່ອງ', [
+    const used = await this.findUsedIn([
+      ['ລາຍການປ່ຽນ', this.prisma.exchangeNewLine.count({ where: { cabinetId: id } })],
       ['ສິນເຊື່ອ', this.prisma.goldCredit.count({ where: { cabinetId: id } })],
       ['ແຖວສິນເຊື່ອ', this.prisma.creditLine.count({ where: { cabinetId: id } })],
       ['ລາຍການເຄື່ອນໄຫວສາງ', this.prisma.stockMovement.count({ where: { cabinetId: id } })],
     ]);
 
-    const after = await this.prisma.cabinet.update({
-      where: { id },
-      data: { deletedAt: new Date(), isActive: false },
+    return this.softDeactivateOrDelete({
+      delegate: this.prisma.cabinet as never,
+      entity: 'Cabinet',
+      labelLo: 'ຕູ້ເຄື່ອງ',
+      before,
+      actorId,
+      used,
     });
-    await this.audit.record({
-      actorId, action: 'DELETE', entity: 'Cabinet', entityId: id,
-      before, after, summary: `ລຶບຕູ້ເຄື່ອງ ${before.nameLo}`,
-    });
-    return after;
   }
 
   async updatePartner(

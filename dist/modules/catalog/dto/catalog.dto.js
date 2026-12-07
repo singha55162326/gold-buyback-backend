@@ -9,11 +9,12 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.UpdateEmployeeDto = exports.CreateEmployeeDto = exports.UpdateBranchDto = exports.CreateBranchDto = exports.UpdatePartnerDto = exports.UpdateCabinetDto = exports.UpdateGoldItemDto = exports.UpdateGoldTypeDto = exports.CreatePartnerDto = exports.CreateCabinetDto = exports.CreateGoldItemDto = exports.CreateGoldTypeDto = void 0;
+exports.UpdateEmployeeDto = exports.CreateEmployeeDto = exports.UpdateBranchDto = exports.CreateBranchDto = exports.UpdatePartnerDto = exports.CabinetHistoryQueryDto = exports.UpdateCabinetDto = exports.UpdateGoldItemDto = exports.UpdateGoldTypeDto = exports.CreatePartnerDto = exports.CreateCabinetDto = exports.CreateGoldItemDto = exports.CreateGoldTypeDto = void 0;
 const openapi = require("@nestjs/swagger");
 const class_validator_1 = require("class-validator");
 const swagger_1 = require("@nestjs/swagger");
 const client_1 = require("@prisma/client");
+const history_range_dto_1 = require("../../../common/dto/history-range.dto");
 /**
  * `code` is no longer accepted on create — it is issued by
  * CodeGeneratorService so two people saving at once cannot collide, and so
@@ -185,6 +186,39 @@ __decorate([
     (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], UpdateCabinetDto.prototype, "isActive", void 0);
+class CabinetHistoryQueryDto extends history_range_dto_1.SearchHistoryRangeDto {
+    cabinetId;
+    source;
+    status;
+    static _OPENAPI_METADATA_FACTORY() {
+        return { cabinetId: { required: false, type: () => String }, source: { required: false, enum: ["EXCHANGE", "CREDIT", "STOCK"], enum: ['EXCHANGE', 'CREDIT', 'STOCK'] }, status: { required: false, enum: ["DRAFT", "PENDING", "APPROVED", "REJECTED", "COMPLETED", "CANCELLED"], enum: ['DRAFT', 'PENDING', 'APPROVED', 'REJECTED', 'COMPLETED', 'CANCELLED'] } };
+    }
+}
+exports.CabinetHistoryQueryDto = CabinetHistoryQueryDto;
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ description: 'ກອງຕາມຕູ້ເຄື່ອງ' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, history_range_dto_1.BlankIsAbsent)(),
+    (0, class_validator_1.IsString)(),
+    __metadata("design:type", String)
+], CabinetHistoryQueryDto.prototype, "cabinetId", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ enum: ['EXCHANGE', 'CREDIT', 'STOCK'], description: 'ກອງຕາມປະເພດທຸລະກຳ' }),
+    (0, class_validator_1.IsOptional)(),
+    (0, history_range_dto_1.BlankIsAbsent)(),
+    (0, class_validator_1.IsIn)(['EXCHANGE', 'CREDIT', 'STOCK']),
+    __metadata("design:type", String)
+], CabinetHistoryQueryDto.prototype, "source", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({
+        enum: ['DRAFT', 'PENDING', 'APPROVED', 'REJECTED', 'COMPLETED', 'CANCELLED'],
+        description: 'ກອງຕາມສະຖານະ',
+    }),
+    (0, class_validator_1.IsOptional)(),
+    (0, history_range_dto_1.BlankIsAbsent)(),
+    (0, class_validator_1.IsIn)(['DRAFT', 'PENDING', 'APPROVED', 'REJECTED', 'COMPLETED', 'CANCELLED']),
+    __metadata("design:type", String)
+], CabinetHistoryQueryDto.prototype, "status", void 0);
 class UpdatePartnerDto {
     nameLo;
     direction;

@@ -608,7 +608,7 @@ class OldGoldReceivedHistoryQueryDto extends history_range_dto_1.TimeSearchHisto
     sourceType;
     goldTypeId;
     static _OPENAPI_METADATA_FACTORY() {
-        return { sourceType: { required: false, enum: ["BUYBACK", "EXCHANGE"], enum: ['BUYBACK', 'EXCHANGE'] }, goldTypeId: { required: false, type: () => String } };
+        return { sourceType: { required: false, enum: ["EXCHANGE", "BUYBACK"], enum: ['BUYBACK', 'EXCHANGE'] }, goldTypeId: { required: false, type: () => String } };
     }
 }
 exports.OldGoldReceivedHistoryQueryDto = OldGoldReceivedHistoryQueryDto;

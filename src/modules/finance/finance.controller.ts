@@ -62,8 +62,16 @@ export class FinanceController {
   /* ---- §3.7 ລາຍຮັບ / ລາຍຈ່າຍ ---- */
 
   @Get('income-expense/categories')
-  categories(@Query('kind') kind?: IncomeExpenseKind, @Query('withActor') withActor?: string) {
-    return this.finance.listIncomeExpenseCategories(kind, withActor === 'true');
+  categories(
+    @Query('kind') kind?: IncomeExpenseKind,
+    @Query('withActor') withActor?: string,
+    @Query('includeInactive') includeInactive?: string,
+  ) {
+    return this.finance.listIncomeExpenseCategories(
+      kind,
+      withActor === 'true',
+      includeInactive === 'true',
+    );
   }
 
   @Roles('ADMIN', 'MANAGER', 'FINANCIAL_CONTROLLER')
@@ -181,8 +189,16 @@ export class FinanceController {
   /* ---- §9.1 ລາຍການ AP-AR (Cash) ---- */
 
   @Get('ap-ar/categories')
-  apArCategories(@Query('side') side?: ApArSide, @Query('withActor') withActor?: string) {
-    return this.finance.listApArCategories(side, withActor === 'true');
+  apArCategories(
+    @Query('side') side?: ApArSide,
+    @Query('withActor') withActor?: string,
+    @Query('includeInactive') includeInactive?: string,
+  ) {
+    return this.finance.listApArCategories(
+      side,
+      withActor === 'true',
+      includeInactive === 'true',
+    );
   }
 
   @Roles('ADMIN', 'MANAGER')

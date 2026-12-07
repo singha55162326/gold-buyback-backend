@@ -7,6 +7,7 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { HistoryRangeDto } from '../../common/dto/history-range.dto';
 import { GoldApArHistoryDto } from './dto/gold-apar.dto';
 import { CohQueryDto } from './dto/coh-query.dto';
+import { WealthHistoryQueryDto } from './dto/wealth-history.dto';
 
 /**
  * Read-only accounting views (TOR §3.7, §8, §9). Every figure is derived from
@@ -32,10 +33,10 @@ export class LedgerController {
   }
 
   @Roles('ADMIN', 'MANAGER')
-  /** 30 ມື້ລ່າສຸດ — ຕາຕະລາງປະຫວັດຍອດຄຳລາຍວັນ. */
+  /** ຕາຕະລາງປະຫວັດຍອດຄຳລາຍວັນ (ແບ່ງໜ້າ 30 ມື້/ໜ້າ, ກອງຕາມຊ່ວງວັນທີໄດ້). */
   @Get('wealth/history')
-  wealthHistory() {
-    return this.ledger.wealthHistory();
+  wealthHistory(@Query() query: WealthHistoryQueryDto) {
+    return this.ledger.wealthHistory(query);
   }
 
   @Roles('ADMIN', 'MANAGER')

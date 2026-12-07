@@ -146,7 +146,9 @@ let SkusService = SkusService_1 = class SkusService {
         if (existing && existing.deletedAt === null) {
             throw new common_1.ConflictException('SKU ນ້ຳໜັກນີ້ມີຢູ່ແລ້ວ');
         }
+        const category = dto.category ?? (goldItem.code === 'GOLD_BAR' ? 'BAR' : 'JEWELRY');
         const data = {
+            category,
             nameLo: dto.nameLo.trim(),
             bahtWeight: new client_1.Prisma.Decimal(SkusService_1.bahtWeight(weight).toFixed()),
             fullSkuName: SkusService_1.buildFullSkuName(dto.nameLo, weight),
@@ -200,7 +202,11 @@ let SkusService = SkusService_1 = class SkusService {
             action: 'CREATE',
             entity: 'GoldSku',
             entityId: created.id,
-            after: { fullSkuName: created.fullSkuName, weightG: created.weightG.toFixed() },
+            after: {
+                fullSkuName: created.fullSkuName,
+                weightG: created.weightG.toFixed(),
+                category: created.category,
+            },
             summary: `ເພີ່ມ SKU ${created.fullSkuName}`,
         });
         return created;
@@ -218,6 +224,7 @@ let SkusService = SkusService_1 = class SkusService {
                 weightG: new client_1.Prisma.Decimal(weight.toFixed()),
                 bahtWeight: new client_1.Prisma.Decimal(SkusService_1.bahtWeight(weight).toFixed()),
                 fullSkuName: SkusService_1.buildFullSkuName(nameLo, weight),
+                ...(dto.category === undefined ? {} : { category: dto.category }),
                 ...(dto.isActive === undefined ? {} : { isActive: dto.isActive }),
             },
             include: { goldItem: true },
@@ -227,8 +234,16 @@ let SkusService = SkusService_1 = class SkusService {
             action: 'UPDATE',
             entity: 'GoldSku',
             entityId: id,
-            before: { fullSkuName: existing.fullSkuName, weightG: existing.weightG.toFixed() },
-            after: { fullSkuName: updated.fullSkuName, weightG: updated.weightG.toFixed() },
+            before: {
+                fullSkuName: existing.fullSkuName,
+                weightG: existing.weightG.toFixed(),
+                category: existing.category,
+            },
+            after: {
+                fullSkuName: updated.fullSkuName,
+                weightG: updated.weightG.toFixed(),
+                category: updated.category,
+            },
         });
         return updated;
     }

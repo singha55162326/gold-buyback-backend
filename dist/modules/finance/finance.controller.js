@@ -41,8 +41,8 @@ let FinanceController = class FinanceController {
         return this.finance.deleteBankAccount(id, user);
     }
     /* ---- §3.7 ລາຍຮັບ / ລາຍຈ່າຍ ---- */
-    categories(kind, withActor) {
-        return this.finance.listIncomeExpenseCategories(kind, withActor === 'true');
+    categories(kind, withActor, includeInactive) {
+        return this.finance.listIncomeExpenseCategories(kind, withActor === 'true', includeInactive === 'true');
     }
     createCategory(dto, user) {
         return this.finance.createIncomeExpenseCategory(dto, user);
@@ -90,8 +90,8 @@ let FinanceController = class FinanceController {
         return this.advance.history(query, user);
     }
     /* ---- §9.1 ລາຍການ AP-AR (Cash) ---- */
-    apArCategories(side, withActor) {
-        return this.finance.listApArCategories(side, withActor === 'true');
+    apArCategories(side, withActor, includeInactive) {
+        return this.finance.listApArCategories(side, withActor === 'true', includeInactive === 'true');
     }
     createApArCategory(dto, user) {
         return this.finance.createApArCategory(dto, user);
@@ -148,7 +148,7 @@ __decorate([
 __decorate([
     (0, roles_decorator_1.Roles)('ADMIN', 'MANAGER'),
     (0, common_1.Delete)('banks/:id'),
-    openapi.ApiResponse({ status: 200 }),
+    openapi.ApiResponse({ status: 200, type: Object }),
     __param(0, (0, common_1.Param)('id')),
     __param(1, (0, current_user_decorator_1.CurrentUser)()),
     __metadata("design:type", Function),
@@ -158,12 +158,14 @@ __decorate([
 __decorate([
     openapi.ApiQuery({ name: "kind", required: false }),
     openapi.ApiQuery({ name: "withActor", required: false }),
+    openapi.ApiQuery({ name: "includeInactive", required: false }),
     (0, common_1.Get)('income-expense/categories'),
     openapi.ApiResponse({ status: 200, type: Object }),
     __param(0, (0, common_1.Query)('kind')),
     __param(1, (0, common_1.Query)('withActor')),
+    __param(2, (0, common_1.Query)('includeInactive')),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String, String]),
+    __metadata("design:paramtypes", [String, String, String]),
     __metadata("design:returntype", void 0)
 ], FinanceController.prototype, "categories", null);
 __decorate([
@@ -190,7 +192,7 @@ __decorate([
 __decorate([
     (0, roles_decorator_1.Roles)('ADMIN', 'MANAGER', 'FINANCIAL_CONTROLLER'),
     (0, common_1.Delete)('income-expense/categories/:id'),
-    openapi.ApiResponse({ status: 200 }),
+    openapi.ApiResponse({ status: 200, type: Object }),
     __param(0, (0, common_1.Param)('id')),
     __param(1, (0, current_user_decorator_1.CurrentUser)()),
     __metadata("design:type", Function),
@@ -306,12 +308,14 @@ __decorate([
 __decorate([
     openapi.ApiQuery({ name: "side", required: false }),
     openapi.ApiQuery({ name: "withActor", required: false }),
+    openapi.ApiQuery({ name: "includeInactive", required: false }),
     (0, common_1.Get)('ap-ar/categories'),
     openapi.ApiResponse({ status: 200, type: Object }),
     __param(0, (0, common_1.Query)('side')),
     __param(1, (0, common_1.Query)('withActor')),
+    __param(2, (0, common_1.Query)('includeInactive')),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String, String]),
+    __metadata("design:paramtypes", [String, String, String]),
     __metadata("design:returntype", void 0)
 ], FinanceController.prototype, "apArCategories", null);
 __decorate([
@@ -338,7 +342,7 @@ __decorate([
 __decorate([
     (0, roles_decorator_1.Roles)('ADMIN', 'MANAGER'),
     (0, common_1.Delete)('ap-ar/categories/:id'),
-    openapi.ApiResponse({ status: 200 }),
+    openapi.ApiResponse({ status: 200, type: Object }),
     __param(0, (0, common_1.Param)('id')),
     __param(1, (0, current_user_decorator_1.CurrentUser)()),
     __metadata("design:type", Function),

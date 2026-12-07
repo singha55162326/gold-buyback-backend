@@ -18,6 +18,7 @@ const audit_service_1 = require("../../common/services/audit.service");
 const history_range_service_1 = require("../../common/services/history-range.service");
 const business_day_service_1 = require("../../common/services/business-day.service");
 const advance_service_1 = require("../../common/services/advance.service");
+const staff_position_1 = require("../../common/services/staff-position");
 const cash_service_1 = require("../cash/cash.service");
 const pricing_context_service_1 = require("../pricing/pricing-context.service");
 const D = (value) => new client_1.Prisma.Decimal(value.toFixed());
@@ -543,7 +544,14 @@ let OrdersService = class OrdersService {
             this.prisma.order.count({ where }),
         ]);
         // ຜູ້ບັນທຶກ — ລູກຄ້າຂໍໃຫ້ເຫັນທຸກ Module ທີ່ມີການລົງລາຍການ.
-        return this.range.page(await this.audit.withCreatorNames(rows), total, range);
+        const [withCreators, staffPositions] = await Promise.all([
+            this.audit.withCreatorNames(rows),
+            (0, staff_position_1.resolveStaffPositions)(this.prisma, rows.map((r) => r.staffName)),
+        ]);
+        return this.range.page(withCreators.map((row) => ({
+            ...row,
+            staffPosition: staffPositions.get((0, staff_position_1.normalizeStaffNameKey)(row.staffName)) ?? null,
+        })), total, range);
     }
     /**
      * ຈ່າຍເງິນຄືນທີ່ຮັບຈາກລູກຄ້າ (TOR §7 ຕາມທີ່ລູກຄ້າແຈ້ງ).

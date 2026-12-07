@@ -20,6 +20,7 @@ export interface ApprovalHistoryLeg {
   bankAccountId: string | null;
   bankNameLo: string | null;
   currency: Currency;
+  rate: string;
   amount: string;
   amountLak: string;
   changeLak: string;
@@ -36,6 +37,7 @@ export interface ApprovalHistoryLine {
 export interface ApprovalHistoryRecord {
   id: string;
   type: ApprovalHistoryType;
+  subType: string | null;
   code: string;
   decision: 'APPROVED' | 'REJECTED' | 'CANCELLED';
   status: ApprovalStatus;
@@ -46,7 +48,13 @@ export interface ApprovalHistoryRecord {
   rejectReason: string | null;
   customerPhone: string;
   detailSummary: string;
+  weightG: string | null;
+  newWeightG: string | null;
+  totalQuantity: number;
+  lineCount: number;
   amountLak: string;
+  paidAmount: string | null;
+  outstandingAmount: string | null;
   sellPrice: string | null;
   downPayment: string | null;
   outstanding: string | null;
@@ -279,10 +287,11 @@ export class ApprovalsService {
       total,
       rows: rows.map((r) => {
         const lineCount = r.lines.length;
-        const baseSummary = `${r.goldType.nameLo} · ${fmtWeight(r.weightG)} g`;
+        const baseSummary = `${r.goldType.nameLo}${r.goldItem?.nameLo ? ` · ${r.goldItem.nameLo}` : ''} · ${fmtWeight(r.weightG)} g`;
         return {
           id: r.id,
           type: 'BUYBACK',
+          subType: r.source,
           code: r.code,
           decision: normalizeDecision(r.status),
           status: r.status,
@@ -293,7 +302,13 @@ export class ApprovalsService {
           rejectReason: r.rejectReason,
           customerPhone: r.customer.phone,
           detailSummary: lineCount > 1 ? `${baseSummary} (${lineCount} ແຖວ)` : baseSummary,
+          weightG: r.weightG.toFixed(),
+          newWeightG: null,
+          totalQuantity: r.quantity,
+          lineCount: Math.max(1, lineCount),
           amountLak: r.payableAmount.toFixed(),
+          paidAmount: r.paidAmount.toFixed(),
+          outstandingAmount: r.outstandingAmount.toFixed(),
           sellPrice: null,
           downPayment: null,
           outstanding: null,
@@ -305,6 +320,7 @@ export class ApprovalsService {
             bankAccountId: p.bankAccountId,
             bankNameLo: p.bankAccount?.nameLo ?? null,
             currency: p.currency,
+            rate: p.rate.toFixed(),
             amount: p.amount.toFixed(),
             amountLak: p.amountLak.toFixed(),
             changeLak: p.changeLak.toFixed(),
@@ -382,6 +398,8 @@ export class ApprovalsService {
           (sum, l) => sum.plus(dec(l.weightG.toFixed()).mul(l.quantity)),
           dec(0),
         );
+        const oldQty = r.oldLines.reduce((sum, l) => sum + (l.quantity || 1), 0);
+        const newQty = r.newLines.reduce((sum, l) => sum + (l.quantity || 1), 0);
         const txnLabel = r.txnType === 'FREE_EXCHANGE' ? 'ປ່ຽນຟຣີ' : 'ປ່ຽນເປັນເງິນ';
         const detailSummary =
           oldW.gt(0) || newW.gt(0)
@@ -391,6 +409,7 @@ export class ApprovalsService {
         return {
           id: r.id,
           type: 'EXCHANGE',
+          subType: r.txnType,
           code: r.code,
           decision: normalizeDecision(r.status),
           status: r.status,
@@ -401,7 +420,13 @@ export class ApprovalsService {
           rejectReason: r.rejectReason,
           customerPhone: r.customer.phone,
           detailSummary,
+          weightG: oldW.toFixed(),
+          newWeightG: newW.toFixed(),
+          totalQuantity: oldQty + newQty,
+          lineCount: r.oldLines.length + r.newLines.length,
           amountLak: r.totalPayable.toFixed(),
+          paidAmount: r.paidAmount.toFixed(),
+          outstandingAmount: r.outstandingAmount.toFixed(),
           sellPrice: null,
           downPayment: null,
           outstanding: null,
@@ -413,6 +438,7 @@ export class ApprovalsService {
             bankAccountId: p.bankAccountId,
             bankNameLo: p.bankAccount?.nameLo ?? null,
             currency: p.currency,
+            rate: p.rate.toFixed(),
             amount: p.amount.toFixed(),
             amountLak: p.amountLak.toFixed(),
             changeLak: p.changeLak.toFixed(),
@@ -478,6 +504,7 @@ export class ApprovalsService {
         return {
           id: r.id,
           type: 'CREDIT',
+          subType: null,
           code: r.code,
           decision: normalizeDecision(r.status),
           status: r.status,
@@ -488,7 +515,13 @@ export class ApprovalsService {
           rejectReason: r.rejectReason,
           customerPhone: r.customer.phone,
           detailSummary: lineCount > 1 ? `${baseSummary} (${lineCount} ແຖວ)` : baseSummary,
+          weightG: r.weightG.toFixed(),
+          newWeightG: null,
+          totalQuantity: r.quantity,
+          lineCount: Math.max(1, lineCount),
           amountLak: r.sellPrice.toFixed(),
+          paidAmount: r.paidAmount.toFixed(),
+          outstandingAmount: r.outstanding.toFixed(),
           sellPrice: r.sellPrice.toFixed(),
           downPayment: r.downPayment.toFixed(),
           outstanding: r.outstanding.toFixed(),
@@ -500,6 +533,7 @@ export class ApprovalsService {
             bankAccountId: rc.bankAccountId,
             bankNameLo: rc.bankAccount?.nameLo ?? null,
             currency: rc.currency,
+            rate: rc.rate.toFixed(),
             amount: rc.amount.toFixed(),
             amountLak: rc.amountLak.toFixed(),
             changeLak: rc.changeLak.toFixed(),

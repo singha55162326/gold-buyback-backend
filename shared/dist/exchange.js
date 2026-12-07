@@ -136,6 +136,49 @@ export function deriveOldStandardWeight(kind, weightG) {
     return { valid: true, standardWeightG: matched.exchangeG, softGoldStandardG: softStd };
 }
 /**
+ * ຕັດເສດນ້ຳໜັກໃຫ້ເຫຼືອ 2 ຕຳແໜ່ງ (ເຊັ່ນ 1.875 → 1.87, 1.125 → 1.12, 0.375 → 0.37)
+ * ຕາມຕົວເລກທີ່ສະແດງໃນຊ່ອງ "ນ້ຳໜັກ (g)" ຂອງຄຳໃໝ່.
+ */
+export function truncateWeight2(weightG) {
+    try {
+        const w = dec(weightG);
+        if (!w.isFinite() || w.lte(0))
+            return dec(0);
+        return w.toDecimalPlaces(2, Decimal.ROUND_DOWN);
+    }
+    catch {
+        return dec(0);
+    }
+}
+/**
+ * ຄິດໄລ່ ແລະ ກວດສອບເກນ standard ຂອງລາຍການຄຳໃໝ່ (ຮູບປະພັນ ຫຼື ຄຳແທ່ງ) ຈາກນ້ຳໜັກ SKU.
+ * - JEWELRY: ຕ້ອງຕົງເກນ (15, 7.5, 3.75, 1.875/1.87, 1.125/1.12, 0.75, 0.375/0.37) ຫຼື ຫານ 15 ລົງໂຕ
+ * - BAR: ຕ້ອງເປັນ 1g, 3.75g, 7.5g, 15g ຫຼື ຫານ 15 ລົງໂຕ
+ */
+export function deriveNewStandardWeight(category, weightG) {
+    const kind = category === 'BAR' ? 'BAR' : 'GOOD';
+    const w = dec(weightG);
+    if (!w.isFinite() || w.lte(0)) {
+        return {
+            valid: false,
+            standardWeightG: dec(0),
+            errorLo: 'ນ້ຳໜັກຄຳໃໝ່ຕ້ອງໃຫຍ່ກວ່າ 0',
+        };
+    }
+    const derived = deriveOldStandardWeight(kind, w);
+    if (derived.valid) {
+        return { valid: true, standardWeightG: derived.standardWeightG };
+    }
+    const errorLo = kind === 'BAR'
+        ? w.gte(GRAMS_PER_BAHT)
+            ? 'ບໍ່ຕົງຕາມເງືອນໄຂ — ນ້ຳໜັກຄຳແທ່ງ ≥ 15g ຕ້ອງຫານ 15 ລົງໂຕ'
+            : 'ບໍ່ຕົງຕາມເງືອນໄຂ — ນ້ຳໜັກຄຳແທ່ງຕ້ອງເປັນ 1g, 3.75g, 7.5g ຫຼື ຫານ 15 ລົງໂຕ'
+        : w.gt(GRAMS_PER_BAHT)
+            ? 'ບໍ່ຕົງຕາມເງືອນໄຂ — ນ້ຳໜັກຄຳໃໝ່ເກີນ 15g ຕ້ອງຫານ 15 ລົງໂຕ'
+            : 'ບໍ່ຕົງຕາມເງືອນໄຂ — ນ້ຳໜັກຄຳໃໝ່ຕ້ອງຕົງຕາມເກນ (15, 7.5, 3.75, 1.875, 1.125, 0.75, 0.375)';
+    return { valid: false, standardWeightG: dec(0), errorLo };
+}
+/**
  * ລາຄາຊື້ຄືນໜ້າຮ້ານ for `ຄຳເກົ່າຄົງເຫຼືອ` (`ປ່ຽນເປັນເງິນ!D32:D41`).
  *
  * Unlike counter buyback (§5.1), `ຄຳເກົ່າຄົງເຫຼືອ` in §5.2 NEVER rounds up a
@@ -258,7 +301,8 @@ export function calculateExchange(input) {
     const isFree = input.txnType === 'FREE_EXCHANGE';
     const standardOldWeightG = sum(input.oldLines.map((l) => dec(l.standardWeightG).mul(dec(l.quantity))));
     const actualOldWeightG = totalWeight(input.oldLines);
-    const totalNewWeightG = totalWeight(input.newLines);
+    const actualNewWeightG = totalWeight(input.newLines);
+    const totalNewWeightG = sum(input.newLines.map((l) => dec(l.standardWeightG ?? l.weightG).mul(dec(l.quantity))));
     const totalRemainingWeightG = totalWeight(input.remainingLines);
     const softGoldFee = sum(input.oldLines.map((l) => softGoldFeeForLine(l, input.softGoldFeePerGram)));
     const humpFee = isFree
@@ -282,6 +326,7 @@ export function calculateExchange(input) {
     return {
         standardOldWeightG,
         actualOldWeightG,
+        actualNewWeightG,
         totalNewWeightG,
         totalRemainingWeightG,
         softGoldFee,
@@ -295,7 +340,7 @@ export function calculateExchange(input) {
 /**
  * ⚠ CRITICAL Validation Rule (TOR §5.2).
  *
- *   (ເກນນ້ຳໜັກຄຳເກົ່າ standard) − (ລວມນ້ຳໜັກຄຳໃໝ່ + ລວມນ້ຳໜັກເກົ່າຄົງເຫຼືອ) === 0
+ *   (ເກນນ້ຳໜັກຄຳເກົ່າ standard) − (ລວມນ້ຳໜັກຄຳໃໝ່ standard + ລວມນ້ຳໜັກເກົ່າຄົງເຫຼືອ) === 0
  *
  * This is the single rule that keeps gold from leaking out of the shop during
  * an exchange: every gram brought in must leave as either new gold or
@@ -306,9 +351,10 @@ export function calculateExchange(input) {
 export function validateExchangeBalance(totals) {
     const accountedFor = totals.totalNewWeightG.plus(totals.totalRemainingWeightG);
     const difference = totals.standardOldWeightG.minus(accountedFor);
-    const newExceedsActualOld = totals.totalNewWeightG.gt(totals.actualOldWeightG);
+    const actualNew = totals.actualNewWeightG ?? totals.totalNewWeightG;
+    const newExceedsActualOld = actualNew.gt(totals.actualOldWeightG);
     if (newExceedsActualOld) {
-        const newG = trimTrailingZeros(totals.totalNewWeightG.toDecimalPlaces(4).toFixed());
+        const newG = trimTrailingZeros(actualNew.toDecimalPlaces(4).toFixed());
         const actualOldG = trimTrailingZeros(totals.actualOldWeightG.toDecimalPlaces(4).toFixed());
         return {
             isBalanced: false,

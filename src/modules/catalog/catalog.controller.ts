@@ -1,6 +1,7 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from '@nestjs/common';
 import { CatalogService } from './catalog.service';
 import {
+  CabinetHistoryQueryDto,
   CreateBranchDto,
   CreateCabinetDto,
   CreateEmployeeDto,
@@ -30,8 +31,16 @@ export class CatalogController {
   ) {}
 
   @Get('gold-types')
-  goldTypes(@Query('stockOnly') stockOnly?: string, @Query('withActor') withActor?: string) {
-    return this.catalog.listGoldTypes(stockOnly === 'true', withActor === 'true');
+  goldTypes(
+    @Query('stockOnly') stockOnly?: string,
+    @Query('withActor') withActor?: string,
+    @Query('includeInactive') includeInactive?: string,
+  ) {
+    return this.catalog.listGoldTypes(
+      stockOnly === 'true',
+      withActor === 'true',
+      includeInactive === 'true',
+    );
   }
 
   @Roles('ADMIN', 'MANAGER')
@@ -57,8 +66,11 @@ export class CatalogController {
   }
 
   @Get('gold-items')
-  goldItems(@Query('withActor') withActor?: string) {
-    return this.catalog.listGoldItems(withActor === 'true');
+  goldItems(
+    @Query('withActor') withActor?: string,
+    @Query('includeInactive') includeInactive?: string,
+  ) {
+    return this.catalog.listGoldItems(withActor === 'true', includeInactive === 'true');
   }
 
   @Roles('ADMIN', 'MANAGER')
@@ -84,8 +96,27 @@ export class CatalogController {
   }
 
   @Get('cabinets')
-  cabinets(@Query('withActor') withActor?: string) {
-    return this.catalog.listCabinets(withActor === 'true');
+  cabinets(
+    @Query('withActor') withActor?: string,
+    @Query('includeInactive') includeInactive?: string,
+  ) {
+    return this.catalog.listCabinets(withActor === 'true', includeInactive === 'true');
+  }
+
+  @Get('cabinets/history')
+  cabinetHistory(
+    @Query() query: CabinetHistoryQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    const asked = query.from_date ?? query.fromDate ?? query.to_date ?? query.toDate;
+    const range = asked ? HistoryRangeService.window(this.range.resolve(query, user)) : undefined;
+    return this.catalog.cabinetHistory({
+      cabinetId: query.cabinetId,
+      source: query.source,
+      status: query.status,
+      search: query.search,
+      range,
+    });
   }
 
   // ບໍ່ສົ່ງວັນທີມາ = ເຫັນຄຳທັງໝົດໃນຕູ້ (ຕູ້ເປັນຍອດຄົງຄ້າງ ບໍ່ແມ່ນປະຫວັດ);
@@ -158,8 +189,11 @@ export class CatalogController {
   }
 
   @Get('bank-accounts')
-  bankAccounts(@Query('withActor') withActor?: string) {
-    return this.catalog.listBankAccounts(withActor === 'true');
+  bankAccounts(
+    @Query('withActor') withActor?: string,
+    @Query('includeInactive') includeInactive?: string,
+  ) {
+    return this.catalog.listBankAccounts(withActor === 'true', includeInactive === 'true');
   }
 
   @Get('branches')

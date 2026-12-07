@@ -1,23 +1,33 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { hash as argonHash } from '@node-rs/argon2';
-import { Prisma, type UserRole } from '@prisma/client';
-import { dec } from '@kpv/domain';
-import { PrismaService } from '../../prisma/prisma.service';
-import { AuditService } from '../../common/services/audit.service';
-import { BusinessDayService } from '../../common/services/business-day.service';
-import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
-import type { CreateUserDto, ResetPasswordDto, UpdateUserDto } from './dto/admin.dto';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from "@nestjs/common";
+import { hash as argonHash } from "@node-rs/argon2";
+import { Prisma, type UserRole } from "@prisma/client";
+import { dec } from "@kpv/domain";
+import { decryptPassword, encryptPassword } from "../../common/password-vault";
+import { PrismaService } from "../../prisma/prisma.service";
+import { AuditService } from "../../common/services/audit.service";
+import { BusinessDayService } from "../../common/services/business-day.service";
+import type { AuthenticatedUser } from "../../common/decorators/current-user.decorator";
+import type {
+  CreateUserDto,
+  ResetPasswordDto,
+  UpdateUserDto,
+} from "./dto/admin.dto";
 
 /** Tables carrying a soft-delete flag, for the Deleted List module (§3.7). */
 const SOFT_DELETE_SOURCES = [
-  { entity: 'Buyback', labelLo: 'Buyback' },
-  { entity: 'GoldExchange', labelLo: 'ປ່ຽນເປັນເງິນ' },
-  { entity: 'GoldCredit', labelLo: 'ສິນເຊື່ອ' },
-  { entity: 'Order', labelLo: 'Order' },
-  { entity: 'StockMovement', labelLo: 'Stock Movement' },
-  { entity: 'GoldSku', labelLo: 'SKU' },
-  { entity: 'CashTransaction', labelLo: 'Cash' },
-  { entity: 'BankTransaction', labelLo: 'Bank' },
+  { entity: "Buyback", labelLo: "Buyback" },
+  { entity: "GoldExchange", labelLo: "ປ່ຽນເປັນເງິນ" },
+  { entity: "GoldCredit", labelLo: "ສິນເຊື່ອ" },
+  { entity: "Order", labelLo: "Order" },
+  { entity: "StockMovement", labelLo: "Stock Movement" },
+  { entity: "GoldSku", labelLo: "SKU" },
+  { entity: "CashTransaction", labelLo: "Cash" },
+  { entity: "BankTransaction", labelLo: "Bank" },
 ] as const;
 
 /**
@@ -50,16 +60,37 @@ export class AdminService {
         isActive: true,
         lastLoginAt: true,
         createdAt: true,
+        passwordEnc: true,
       },
-      orderBy: [{ role: 'asc' }, { username: 'asc' }],
+      orderBy: [{ role: "asc" }, { username: "asc" }],
     });
+    const safeRows = rows.map(({ passwordEnc, ...rest }) => ({
+      ...rest,
+      hasStoredPassword: Boolean(decryptPassword(passwordEnc)),
+    }));
     // ຜູ້ບັນທຶກ — ຕາຕະລາງຜູ້ໃຊ້ບໍ່ມີຖັນນີ້ ຈຶ່ງອ່ານຈາກ Audit Log.
-    return this.audit.withCreatorsFromAudit('User', rows);
+    return this.audit.withCreatorsFromAudit("User", safeRows);
+  }
+
+  async getUserPassword(id: string) {
+    const user = await this.prisma.user.findFirst({
+      where: { id, deletedAt: null },
+      select: { id: true, username: true, passwordEnc: true },
+    });
+    if (!user) throw new NotFoundException("ບໍ່ພົບຜູ້ໃຊ້");
+
+    return {
+      id: user.id,
+      username: user.username,
+      password: decryptPassword(user.passwordEnc),
+    };
   }
 
   async createUser(dto: CreateUserDto, actor: AuthenticatedUser) {
-    const existing = await this.prisma.user.findUnique({ where: { username: dto.username } });
-    if (existing) throw new ConflictException('ຊື່ຜູ້ໃຊ້ນີ້ມີຢູ່ແລ້ວ');
+    const existing = await this.prisma.user.findUnique({
+      where: { username: dto.username },
+    });
+    if (existing) throw new ConflictException("ຊື່ຜູ້ໃຊ້ນີ້ມີຢູ່ແລ້ວ");
 
     const created = await this.prisma.user.create({
       data: {
@@ -70,14 +101,21 @@ export class AdminService {
         whatsappNumber: dto.whatsappNumber ?? null,
         notifyWhatsApp: dto.notifyWhatsApp ?? false,
         passwordHash: await argonHash(dto.password),
+        passwordEnc: encryptPassword(dto.password),
       },
-      select: { id: true, username: true, fullName: true, role: true, isActive: true },
+      select: {
+        id: true,
+        username: true,
+        fullName: true,
+        role: true,
+        isActive: true,
+      },
     });
 
     await this.audit.record({
       actorId: actor.id,
-      action: 'CREATE',
-      entity: 'User',
+      action: "CREATE",
+      entity: "User",
       entityId: created.id,
       after: { username: created.username, role: created.role },
       summary: `ເພີ່ມຜູ້ໃຊ້ ${created.username} (${created.role})`,
@@ -87,15 +125,18 @@ export class AdminService {
   }
 
   async updateUser(id: string, dto: UpdateUserDto, actor: AuthenticatedUser) {
-    const user = await this.prisma.user.findFirst({ where: { id, deletedAt: null } });
-    if (!user) throw new NotFoundException('ບໍ່ພົບຜູ້ໃຊ້');
+    const user = await this.prisma.user.findFirst({
+      where: { id, deletedAt: null },
+    });
+    if (!user) throw new NotFoundException("ບໍ່ພົບຜູ້ໃຊ້");
 
     // The last active administrator cannot be locked out of the system —
     // whether by deactivating them or by demoting them, which has exactly
     // the same effect and used not to be checked.
     const losesAdmin =
-      user.role === 'ADMIN' &&
-      (dto.isActive === false || (dto.role !== undefined && dto.role !== 'ADMIN'));
+      user.role === "ADMIN" &&
+      (dto.isActive === false ||
+        (dto.role !== undefined && dto.role !== "ADMIN"));
     if (losesAdmin) {
       await this.assertNotLastAdmin(id);
     }
@@ -106,17 +147,27 @@ export class AdminService {
         ...(dto.fullName ? { fullName: dto.fullName.trim() } : {}),
         ...(dto.role ? { role: dto.role as UserRole } : {}),
         ...(dto.phone !== undefined ? { phone: dto.phone } : {}),
-        ...(dto.whatsappNumber !== undefined ? { whatsappNumber: dto.whatsappNumber } : {}),
-        ...(dto.notifyWhatsApp !== undefined ? { notifyWhatsApp: dto.notifyWhatsApp } : {}),
+        ...(dto.whatsappNumber !== undefined
+          ? { whatsappNumber: dto.whatsappNumber }
+          : {}),
+        ...(dto.notifyWhatsApp !== undefined
+          ? { notifyWhatsApp: dto.notifyWhatsApp }
+          : {}),
         ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
       },
-      select: { id: true, username: true, fullName: true, role: true, isActive: true },
+      select: {
+        id: true,
+        username: true,
+        fullName: true,
+        role: true,
+        isActive: true,
+      },
     });
 
     await this.audit.record({
       actorId: actor.id,
-      action: 'UPDATE',
-      entity: 'User',
+      action: "UPDATE",
+      entity: "User",
       entityId: id,
       before: { role: user.role, isActive: user.isActive },
       after: { role: updated.role, isActive: updated.isActive },
@@ -125,13 +176,22 @@ export class AdminService {
     return updated;
   }
 
-  async resetPassword(id: string, dto: ResetPasswordDto, actor: AuthenticatedUser) {
-    const user = await this.prisma.user.findFirst({ where: { id, deletedAt: null } });
-    if (!user) throw new NotFoundException('ບໍ່ພົບຜູ້ໃຊ້');
+  async resetPassword(
+    id: string,
+    dto: ResetPasswordDto,
+    actor: AuthenticatedUser,
+  ) {
+    const user = await this.prisma.user.findFirst({
+      where: { id, deletedAt: null },
+    });
+    if (!user) throw new NotFoundException("ບໍ່ພົບຜູ້ໃຊ້");
 
     await this.prisma.user.update({
       where: { id },
-      data: { passwordHash: await argonHash(dto.password) },
+      data: {
+        passwordHash: await argonHash(dto.password),
+        passwordEnc: encryptPassword(dto.password),
+      },
     });
 
     // Force re-authentication everywhere so a compromised session cannot
@@ -143,13 +203,13 @@ export class AdminService {
 
     await this.audit.record({
       actorId: actor.id,
-      action: 'UPDATE',
-      entity: 'User',
+      action: "UPDATE",
+      entity: "User",
       entityId: id,
       summary: `ປ່ຽນລະຫັດຜ່ານຂອງ ${user.username}`,
     });
 
-    return { message: 'ປ່ຽນລະຫັດຜ່ານແລ້ວ' };
+    return { message: "ປ່ຽນລະຫັດຜ່ານແລ້ວ" };
   }
 
   /* ---------------------------------------------------------------- *
@@ -178,79 +238,320 @@ export class AdminService {
     const pick = { id: true, deletedAt: true } as const;
 
     const [
-      buybacks, exchanges, credits, orders, movements, skus,
-      goldTypes, goldItems, cabinets, partners, branches, employees, ieCategories, ieTransactions,
-      aparCategories, consignments, handovers, users, jewelryFees, barFees,
-      cashTxns, bankTxns,
+      buybacks,
+      exchanges,
+      credits,
+      orders,
+      movements,
+      skus,
+      goldTypes,
+      goldItems,
+      cabinets,
+      partners,
+      branches,
+      employees,
+      ieCategories,
+      ieTransactions,
+      aparCategories,
+      consignments,
+      handovers,
+      users,
+      jewelryFees,
+      barFees,
+      cashTxns,
+      bankTxns,
     ] = await Promise.all([
-      this.prisma.buyback.findMany({ where: gone, select: { ...pick, code: true, payableAmount: true } }),
-      this.prisma.goldExchange.findMany({ where: gone, select: { ...pick, code: true, totalPayable: true } }),
-      this.prisma.goldCredit.findMany({ where: gone, select: { ...pick, code: true, outstanding: true } }),
-      this.prisma.order.findMany({ where: gone, select: { ...pick, code: true, totalAmount: true } }),
-      this.prisma.stockMovement.findMany({ where: gone, select: { ...pick, code: true, totalGoldG: true } }),
-      this.prisma.goldSku.findMany({ where: gone, select: { ...pick, code: true, fullSkuName: true } }),
-      this.prisma.goldType.findMany({ where: gone, select: { ...pick, code: true, nameLo: true } }),
-      this.prisma.goldItem.findMany({ where: gone, select: { ...pick, code: true, nameLo: true } }),
-      this.prisma.cabinet.findMany({ where: gone, select: { ...pick, code: true, nameLo: true } }),
-      this.prisma.partnerSource.findMany({ where: gone, select: { ...pick, code: true, nameLo: true } }),
-      this.prisma.branch.findMany({ where: gone, select: { ...pick, code: true, nameLo: true } }),
-      this.prisma.employee.findMany({ where: gone, select: { ...pick, code: true, fullName: true } }),
-      this.prisma.incomeExpenseCategory.findMany({ where: gone, select: { ...pick, code: true, nameLo: true } }),
-      this.prisma.incomeExpenseTransaction.findMany({ where: gone, select: { ...pick, code: true, amount: true, currency: true } }),
-      this.prisma.apArCashCategory.findMany({ where: gone, select: { ...pick, code: true, nameLo: true } }),
-      this.prisma.consignment.findMany({ where: gone, select: { ...pick, code: true, totalWeightG: true } }),
-      this.prisma.goldHandover.findMany({ where: gone, select: { ...pick, code: true, weightG: true } }),
-      this.prisma.user.findMany({ where: gone, select: { ...pick, username: true, fullName: true } }),
-      this.prisma.jewelryConversionFee.findMany({ where: gone, select: { ...pick, tierCode: true } }),
-      this.prisma.barConversionFee.findMany({ where: gone, select: { ...pick, weightG: true } }),
-      this.prisma.cashTransaction.findMany({ where: gone, select: { ...pick, amount: true, currency: true } }),
-      this.prisma.bankTransaction.findMany({ where: gone, select: { ...pick, amount: true, currency: true } }),
+      this.prisma.buyback.findMany({
+        where: gone,
+        select: { ...pick, code: true, payableAmount: true },
+      }),
+      this.prisma.goldExchange.findMany({
+        where: gone,
+        select: { ...pick, code: true, totalPayable: true },
+      }),
+      this.prisma.goldCredit.findMany({
+        where: gone,
+        select: { ...pick, code: true, outstanding: true },
+      }),
+      this.prisma.order.findMany({
+        where: gone,
+        select: { ...pick, code: true, totalAmount: true },
+      }),
+      this.prisma.stockMovement.findMany({
+        where: gone,
+        select: { ...pick, code: true, totalGoldG: true },
+      }),
+      this.prisma.goldSku.findMany({
+        where: gone,
+        select: { ...pick, code: true, fullSkuName: true },
+      }),
+      this.prisma.goldType.findMany({
+        where: gone,
+        select: { ...pick, code: true, nameLo: true },
+      }),
+      this.prisma.goldItem.findMany({
+        where: gone,
+        select: { ...pick, code: true, nameLo: true },
+      }),
+      this.prisma.cabinet.findMany({
+        where: gone,
+        select: { ...pick, code: true, nameLo: true },
+      }),
+      this.prisma.partnerSource.findMany({
+        where: gone,
+        select: { ...pick, code: true, nameLo: true },
+      }),
+      this.prisma.branch.findMany({
+        where: gone,
+        select: { ...pick, code: true, nameLo: true },
+      }),
+      this.prisma.employee.findMany({
+        where: gone,
+        select: { ...pick, code: true, fullName: true },
+      }),
+      this.prisma.incomeExpenseCategory.findMany({
+        where: gone,
+        select: { ...pick, code: true, nameLo: true },
+      }),
+      this.prisma.incomeExpenseTransaction.findMany({
+        where: gone,
+        select: { ...pick, code: true, amount: true, currency: true },
+      }),
+      this.prisma.apArCashCategory.findMany({
+        where: gone,
+        select: { ...pick, code: true, nameLo: true },
+      }),
+      this.prisma.consignment.findMany({
+        where: gone,
+        select: { ...pick, code: true, totalWeightG: true },
+      }),
+      this.prisma.goldHandover.findMany({
+        where: gone,
+        select: { ...pick, code: true, weightG: true },
+      }),
+      this.prisma.user.findMany({
+        where: gone,
+        select: { ...pick, username: true, fullName: true },
+      }),
+      this.prisma.jewelryConversionFee.findMany({
+        where: gone,
+        select: { ...pick, tierCode: true },
+      }),
+      this.prisma.barConversionFee.findMany({
+        where: gone,
+        select: { ...pick, weightG: true },
+      }),
+      this.prisma.cashTransaction.findMany({
+        where: gone,
+        select: { ...pick, amount: true, currency: true },
+      }),
+      this.prisma.bankTransaction.findMany({
+        where: gone,
+        select: { ...pick, amount: true, currency: true },
+      }),
     ]);
 
-    const money = (v: Prisma.Decimal, currency = 'LAK') => `${v.toFixed(0)} ${currency}`;
+    const money = (v: Prisma.Decimal, currency = "LAK") =>
+      `${v.toFixed(0)} ${currency}`;
 
     const rows = [
-      ...buybacks.map((r) => ({ entity: 'Buyback', labelLo: 'Buyback', id: r.id, code: r.code, detail: money(r.payableAmount), deletedAt: r.deletedAt })),
-      ...exchanges.map((r) => ({ entity: 'GoldExchange', labelLo: 'ປ່ຽນເປັນເງິນ', id: r.id, code: r.code, detail: money(r.totalPayable), deletedAt: r.deletedAt })),
-      ...credits.map((r) => ({ entity: 'GoldCredit', labelLo: 'ສິນເຊື່ອ', id: r.id, code: r.code, detail: money(r.outstanding), deletedAt: r.deletedAt })),
-      ...orders.map((r) => ({ entity: 'Order', labelLo: 'Order', id: r.id, code: r.code, detail: money(r.totalAmount), deletedAt: r.deletedAt })),
-      ...movements.map((r) => ({ entity: 'StockMovement', labelLo: 'ລາຍການເຄື່ອນໄຫວສາງ', id: r.id, code: r.code, detail: `${r.totalGoldG.toFixed()} g`, deletedAt: r.deletedAt })),
-      ...skus.map((r) => ({ entity: 'GoldSku', labelLo: 'SKU ນ້ຳໜັກຄຳ', id: r.id, code: r.code ?? '—', detail: r.fullSkuName, deletedAt: r.deletedAt })),
-      ...goldTypes.map((r) => ({ entity: 'GoldType', labelLo: 'ປະເພດຄຳ', id: r.id, code: r.code, detail: r.nameLo, deletedAt: r.deletedAt })),
-      ...goldItems.map((r) => ({ entity: 'GoldItem', labelLo: 'ລາຍການຄຳ', id: r.id, code: r.code, detail: r.nameLo, deletedAt: r.deletedAt })),
-      ...cabinets.map((r) => ({ entity: 'Cabinet', labelLo: 'ຕູ້ເຄື່ອງ', id: r.id, code: r.code, detail: r.nameLo, deletedAt: r.deletedAt })),
-      ...partners.map((r) => ({ entity: 'PartnerSource', labelLo: 'ແຫຼ່ງຮັບເຂົ້າ/ສົ່ງອອກ', id: r.id, code: r.code, detail: r.nameLo, deletedAt: r.deletedAt })),
-      ...branches.map((r) => ({ entity: 'Branch', labelLo: 'ສັງກັດ / ສາຂາ', id: r.id, code: r.code, detail: r.nameLo, deletedAt: r.deletedAt })),
-      ...employees.map((r) => ({ entity: 'Employee', labelLo: 'ພະນັກງານ', id: r.id, code: r.code, detail: r.fullName, deletedAt: r.deletedAt })),
-      ...ieCategories.map((r) => ({ entity: 'IncomeExpenseCategory', labelLo: 'ລາຍການຮັບຈ່າຍ', id: r.id, code: r.code, detail: r.nameLo, deletedAt: r.deletedAt })),
-      ...ieTransactions.map((r) => ({ entity: 'IncomeExpenseTransaction', labelLo: 'ທຸລະກຳ ຮັບ/ຈ່າຍ', id: r.id, code: r.code, detail: money(r.amount, r.currency), deletedAt: r.deletedAt })),
-      ...aparCategories.map((r) => ({ entity: 'ApArCashCategory', labelLo: 'ລາຍການ AP-AR (Cash)', id: r.id, code: r.code, detail: r.nameLo, deletedAt: r.deletedAt })),
-      ...consignments.map((r) => ({ entity: 'Consignment', labelLo: 'ຝາກສິນຄ້າ', id: r.id, code: r.code, detail: `${r.totalWeightG.toFixed()} g`, deletedAt: r.deletedAt })),
-      ...handovers.map((r) => ({ entity: 'GoldHandover', labelLo: 'ມອບຄຳລະຫວ່າງມື້', id: r.id, code: r.code, detail: `${r.weightG.toFixed()} g`, deletedAt: r.deletedAt })),
-      ...users.map((r) => ({ entity: 'User', labelLo: 'ຜູ້ໃຊ້ງານ', id: r.id, code: r.username, detail: r.fullName, deletedAt: r.deletedAt })),
-      ...jewelryFees.map((r) => ({ entity: 'JewelryConversionFee', labelLo: 'ຄ່າປ່ຽນຮູບປະພັນ', id: r.id, code: r.tierCode, detail: '', deletedAt: r.deletedAt })),
-      ...barFees.map((r) => ({ entity: 'BarConversionFee', labelLo: 'ຄ່າປ່ຽນຄຳແທ່ງ', id: r.id, code: `${r.weightG.toFixed()} g`, detail: '', deletedAt: r.deletedAt })),
-      ...cashTxns.map((r) => ({ entity: 'CashTransaction', labelLo: 'ທຸລະກຳເງິນສົດ', id: r.id, code: '—', detail: money(r.amount, r.currency), deletedAt: r.deletedAt })),
-      ...bankTxns.map((r) => ({ entity: 'BankTransaction', labelLo: 'ທຸລະກຳ Bank', id: r.id, code: '—', detail: money(r.amount, r.currency), deletedAt: r.deletedAt })),
+      ...buybacks.map((r) => ({
+        entity: "Buyback",
+        labelLo: "Buyback",
+        id: r.id,
+        code: r.code,
+        detail: money(r.payableAmount),
+        deletedAt: r.deletedAt,
+      })),
+      ...exchanges.map((r) => ({
+        entity: "GoldExchange",
+        labelLo: "ປ່ຽນເປັນເງິນ",
+        id: r.id,
+        code: r.code,
+        detail: money(r.totalPayable),
+        deletedAt: r.deletedAt,
+      })),
+      ...credits.map((r) => ({
+        entity: "GoldCredit",
+        labelLo: "ສິນເຊື່ອ",
+        id: r.id,
+        code: r.code,
+        detail: money(r.outstanding),
+        deletedAt: r.deletedAt,
+      })),
+      ...orders.map((r) => ({
+        entity: "Order",
+        labelLo: "Order",
+        id: r.id,
+        code: r.code,
+        detail: money(r.totalAmount),
+        deletedAt: r.deletedAt,
+      })),
+      ...movements.map((r) => ({
+        entity: "StockMovement",
+        labelLo: "ລາຍການເຄື່ອນໄຫວສາງ",
+        id: r.id,
+        code: r.code,
+        detail: `${r.totalGoldG.toFixed()} g`,
+        deletedAt: r.deletedAt,
+      })),
+      ...skus.map((r) => ({
+        entity: "GoldSku",
+        labelLo: "SKU ນ້ຳໜັກຄຳ",
+        id: r.id,
+        code: r.code ?? "—",
+        detail: r.fullSkuName,
+        deletedAt: r.deletedAt,
+      })),
+      ...goldTypes.map((r) => ({
+        entity: "GoldType",
+        labelLo: "ປະເພດຄຳ",
+        id: r.id,
+        code: r.code,
+        detail: r.nameLo,
+        deletedAt: r.deletedAt,
+      })),
+      ...goldItems.map((r) => ({
+        entity: "GoldItem",
+        labelLo: "ລາຍການຄຳ",
+        id: r.id,
+        code: r.code,
+        detail: r.nameLo,
+        deletedAt: r.deletedAt,
+      })),
+      ...cabinets.map((r) => ({
+        entity: "Cabinet",
+        labelLo: "ຕູ້ເຄື່ອງ",
+        id: r.id,
+        code: r.code,
+        detail: r.nameLo,
+        deletedAt: r.deletedAt,
+      })),
+      ...partners.map((r) => ({
+        entity: "PartnerSource",
+        labelLo: "ແຫຼ່ງຮັບເຂົ້າ/ສົ່ງອອກ",
+        id: r.id,
+        code: r.code,
+        detail: r.nameLo,
+        deletedAt: r.deletedAt,
+      })),
+      ...branches.map((r) => ({
+        entity: "Branch",
+        labelLo: "ສັງກັດ / ສາຂາ",
+        id: r.id,
+        code: r.code,
+        detail: r.nameLo,
+        deletedAt: r.deletedAt,
+      })),
+      ...employees.map((r) => ({
+        entity: "Employee",
+        labelLo: "ພະນັກງານ",
+        id: r.id,
+        code: r.code,
+        detail: r.fullName,
+        deletedAt: r.deletedAt,
+      })),
+      ...ieCategories.map((r) => ({
+        entity: "IncomeExpenseCategory",
+        labelLo: "ລາຍການຮັບຈ່າຍ",
+        id: r.id,
+        code: r.code,
+        detail: r.nameLo,
+        deletedAt: r.deletedAt,
+      })),
+      ...ieTransactions.map((r) => ({
+        entity: "IncomeExpenseTransaction",
+        labelLo: "ທຸລະກຳ ຮັບ/ຈ່າຍ",
+        id: r.id,
+        code: r.code,
+        detail: money(r.amount, r.currency),
+        deletedAt: r.deletedAt,
+      })),
+      ...aparCategories.map((r) => ({
+        entity: "ApArCashCategory",
+        labelLo: "ລາຍການ AP-AR (Cash)",
+        id: r.id,
+        code: r.code,
+        detail: r.nameLo,
+        deletedAt: r.deletedAt,
+      })),
+      ...consignments.map((r) => ({
+        entity: "Consignment",
+        labelLo: "ຝາກສິນຄ້າ",
+        id: r.id,
+        code: r.code,
+        detail: `${r.totalWeightG.toFixed()} g`,
+        deletedAt: r.deletedAt,
+      })),
+      ...handovers.map((r) => ({
+        entity: "GoldHandover",
+        labelLo: "ມອບຄຳລະຫວ່າງມື້",
+        id: r.id,
+        code: r.code,
+        detail: `${r.weightG.toFixed()} g`,
+        deletedAt: r.deletedAt,
+      })),
+      ...users.map((r) => ({
+        entity: "User",
+        labelLo: "ຜູ້ໃຊ້ງານ",
+        id: r.id,
+        code: r.username,
+        detail: r.fullName,
+        deletedAt: r.deletedAt,
+      })),
+      ...jewelryFees.map((r) => ({
+        entity: "JewelryConversionFee",
+        labelLo: "ຄ່າປ່ຽນຮູບປະພັນ",
+        id: r.id,
+        code: r.tierCode,
+        detail: "",
+        deletedAt: r.deletedAt,
+      })),
+      ...barFees.map((r) => ({
+        entity: "BarConversionFee",
+        labelLo: "ຄ່າປ່ຽນຄຳແທ່ງ",
+        id: r.id,
+        code: `${r.weightG.toFixed()} g`,
+        detail: "",
+        deletedAt: r.deletedAt,
+      })),
+      ...cashTxns.map((r) => ({
+        entity: "CashTransaction",
+        labelLo: "ທຸລະກຳເງິນສົດ",
+        id: r.id,
+        code: "—",
+        detail: money(r.amount, r.currency),
+        deletedAt: r.deletedAt,
+      })),
+      ...bankTxns.map((r) => ({
+        entity: "BankTransaction",
+        labelLo: "ທຸລະກຳ Bank",
+        id: r.id,
+        code: "—",
+        detail: money(r.amount, r.currency),
+        deletedAt: r.deletedAt,
+      })),
     ];
 
     // ຜູ້ລຶບ — ຈາກ Audit Log ຂອງແຖວທີ່ກຳລັງສະແດງ.
     const logs = rows.length
       ? await this.prisma.auditLog.findMany({
-          where: { action: 'DELETE', entityId: { in: rows.map((r) => r.id) } },
-          orderBy: { createdAt: 'desc' },
+          where: { action: "DELETE", entityId: { in: rows.map((r) => r.id) } },
+          orderBy: { createdAt: "desc" },
           select: { entityId: true, actor: { select: { fullName: true } } },
         })
       : [];
     const deletedBy = new Map<string, string>();
     for (const log of logs) {
       if (!log.entityId || deletedBy.has(log.entityId)) continue;
-      deletedBy.set(log.entityId, log.actor?.fullName ?? '—');
+      deletedBy.set(log.entityId, log.actor?.fullName ?? "—");
     }
 
     return rows
-      .map((r) => ({ ...r, deletedBy: deletedBy.get(r.id) ?? '—' }))
-      .sort((a, b) => (b.deletedAt?.getTime() ?? 0) - (a.deletedAt?.getTime() ?? 0));
+      .map((r) => ({ ...r, deletedBy: deletedBy.get(r.id) ?? "—" }))
+      .sort(
+        (a, b) => (b.deletedAt?.getTime() ?? 0) - (a.deletedAt?.getTime() ?? 0),
+      );
   }
 
   /* ---------------------------------------------------------------- *
@@ -269,7 +570,7 @@ export class AdminService {
   async rolloverDay(actor: AuthenticatedUser) {
     const today = await this.businessDay.current();
     if (today.isClosed) {
-      throw new ConflictException('ມື້ນີ້ຖືກປິດແລ້ວ');
+      throw new ConflictException("ມື້ນີ້ຖືກປິດແລ້ວ");
     }
 
     const tomorrowDate = new Date(today.date);
@@ -294,7 +595,10 @@ export class AdminService {
               goldSkuId: balance.goldSkuId,
             },
           },
-          update: { openingQty: balance.balanceQty, balanceQty: balance.balanceQty },
+          update: {
+            openingQty: balance.balanceQty,
+            balanceQty: balance.balanceQty,
+          },
           create: {
             businessDayId: tomorrow.id,
             goldSkuId: balance.goldSkuId,
@@ -309,7 +613,12 @@ export class AdminService {
       const typeBalances = await tx.stockOldTypeBalance.findMany({
         where: {
           businessDayId: today.id,
-          goldType: { isStockType: true, deletedAt: null, isActive: true },
+          goldType: { isStockType: true, deletedAt: null },
+          OR: [
+            { goldType: { isActive: true } },
+            { closingWeightG: { not: 0 } },
+            { closingCost: { not: 0 } },
+          ],
         },
       });
       for (const balance of typeBalances) {
@@ -350,7 +659,10 @@ export class AdminService {
               currency: opening.currency,
             },
           },
-          update: { openingAmount: opening.closingAmount, closingAmount: opening.closingAmount },
+          update: {
+            openingAmount: opening.closingAmount,
+            closingAmount: opening.closingAmount,
+          },
           create: {
             businessDayId: tomorrow.id,
             side: opening.side,
@@ -400,15 +712,20 @@ export class AdminService {
       await this.audit.record(
         {
           actorId: actor.id,
-          action: 'UPDATE',
-          entity: 'BusinessDay',
+          action: "UPDATE",
+          entity: "BusinessDay",
           entityId: today.id,
           summary: `ປິດມື້ ແລະ ຍົກຍອດໄປມື້ທັດໄປ (${skuBalances.length} SKU, ${typeBalances.length} ປະເພດຄຳ)`,
         },
         tx,
       );
 
-      return { closed, next: tomorrow, carriedSkus: skuBalances.length, carriedTypes: typeBalances.length };
+      return {
+        closed,
+        next: tomorrow,
+        carriedSkus: skuBalances.length,
+        carriedTypes: typeBalances.length,
+      };
     });
   }
 
@@ -421,18 +738,25 @@ export class AdminService {
   auditLog(limit = 200) {
     return this.prisma.auditLog.findMany({
       include: { actor: { select: { username: true, fullName: true } } },
-      orderBy: { createdAt: 'desc' },
+      orderBy: { createdAt: "desc" },
       take: Math.min(limit, 1000),
     });
-  }
+  }
 
   /** The system must keep at least one administrator who can still sign in. */
   private async assertNotLastAdmin(excludingId: string): Promise<void> {
     const others = await this.prisma.user.count({
-      where: { role: 'ADMIN', isActive: true, deletedAt: null, id: { not: excludingId } },
+      where: {
+        role: "ADMIN",
+        isActive: true,
+        deletedAt: null,
+        id: { not: excludingId },
+      },
     });
     if (others === 0) {
-      throw new BadRequestException('ບໍ່ສາມາດປິດການນຳໃຊ້ ຫຼື ລຶບ Admin ຄົນສຸດທ້າຍໄດ້');
+      throw new BadRequestException(
+        "ບໍ່ສາມາດປິດການນຳໃຊ້ ຫຼື ລຶບ Admin ຄົນສຸດທ້າຍໄດ້",
+      );
     }
   }
 
@@ -445,33 +769,42 @@ export class AdminService {
    */
   async deleteUser(id: string, actor: AuthenticatedUser) {
     if (id === actor.id) {
-      throw new BadRequestException('ລຶບບັນຊີຕົນເອງບໍ່ໄດ້');
+      throw new BadRequestException("ລຶບບັນຊີຕົນເອງບໍ່ໄດ້");
     }
 
-    const user = await this.prisma.user.findFirst({ where: { id, deletedAt: null } });
-    if (!user) throw new NotFoundException('ບໍ່ພົບຜູ້ໃຊ້');
+    const user = await this.prisma.user.findFirst({
+      where: { id, deletedAt: null },
+    });
+    if (!user) throw new NotFoundException("ບໍ່ພົບຜູ້ໃຊ້");
 
-    if (user.role === 'ADMIN') await this.assertNotLastAdmin(id);
+    if (user.role === "ADMIN") await this.assertNotLastAdmin(id);
 
     const updated = await this.prisma.user.update({
       where: { id },
       data: { isActive: false, deletedAt: new Date() },
-      select: { id: true, username: true, fullName: true, role: true, isActive: true },
+      select: {
+        id: true,
+        username: true,
+        fullName: true,
+        role: true,
+        isActive: true,
+      },
     });
 
     // Signing them out now, rather than when their token happens to expire.
     await this.prisma.session.deleteMany({ where: { userId: id } });
 
+    const { passwordHash: _ph, passwordEnc: _pe, ...safeBefore } = user;
+
     await this.audit.record({
       actorId: actor.id,
-      action: 'DELETE',
-      entity: 'User',
+      action: "DELETE",
+      entity: "User",
       entityId: id,
-      before: user,
+      before: safeBefore,
       after: updated,
       summary: `ລຶບຜູ້ໃຊ້ ${user.fullName} (${user.username})`,
     });
     return updated;
   }
-
 }

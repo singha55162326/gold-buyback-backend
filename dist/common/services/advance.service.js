@@ -17,6 +17,7 @@ const prisma_service_1 = require("../../prisma/prisma.service");
 const business_day_service_1 = require("./business-day.service");
 const audit_service_1 = require("./audit.service");
 const history_range_service_1 = require("./history-range.service");
+const staff_position_1 = require("./staff-position");
 const D = (value) => new client_1.Prisma.Decimal(value.toFixed());
 const toDec = (value) => (0, domain_1.dec)(value?.toFixed() ?? 0);
 /**
@@ -211,7 +212,10 @@ let AdvanceService = class AdvanceService {
             this.prisma.advanceLedger.count({ where }),
         ]);
         // ຜູ້ບັນທຶກ — ລູກຄ້າຂໍໃຫ້ເຫັນທຸກ Module ທີ່ມີການລົງລາຍການ.
-        const withActors = await this.audit.withCreatorNames(rows);
+        const [withActors, staffPositions] = await Promise.all([
+            this.audit.withCreatorNames(rows),
+            (0, staff_position_1.resolveStaffPositions)(this.prisma, rows.map((r) => r.order?.staffName)),
+        ]);
         return this.range.page(withActors.map((row) => {
             const received = toDec(row.amountIn);
             const outstanding = toDec(row.order.balanceAmount);
@@ -264,6 +268,10 @@ let AdvanceService = class AdvanceService {
                 .trim();
             return {
                 ...row,
+                order: {
+                    ...row.order,
+                    staffPosition: staffPositions.get((0, staff_position_1.normalizeStaffNameKey)(row.order?.staffName)) ?? null,
+                },
                 outstandingAmount: (cur === row.currency ? balanceInCur : outstanding).toFixed(),
                 netAmount: received.minus(settled).toFixed(),
                 orderSummary: {
